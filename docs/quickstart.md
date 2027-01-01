@@ -18,20 +18,30 @@ or any verification step fails.
 Download the project-built `azure_iot-0.1.0-source.tar.gz`, `manifest.json`,
 `verify_bundle.py`, `SHA256SUMS` and `SHA256SUMS.sig` into an empty directory.
 GitHub's automatic source archives have a different file list and digests.
-Use a recent OpenSSH with signature verification and GNU coreutils.
-Set `allowed` to the trusted signers file and `rev` to the expected full
-commit from the approved release before running these commands there.
+Use OpenSSH with signature verification, GNU coreutils and `cmp`.
+Set `allowed` to the trusted signers file. From the independently
+authenticated release record set `rev` to the full commit and
+`expected_sums` and `expected_sig` to the lowercase SHA-256 digests of
+`SHA256SUMS` and `SHA256SUMS.sig`. Stop if any value is unavailable.
 
 ```sh
 set -eu
+test "$(sha256sum SHA256SUMS.sig)" = "$expected_sig  SHA256SUMS.sig"
 ssh-keygen -Y verify -f "$allowed" -I ryanceicher/azure-iot-sdk-blood \
   -n azure-iot-sdk-blood-release -s SHA256SUMS.sig <SHA256SUMS
+test "$(sha256sum SHA256SUMS)" = "$expected_sums  SHA256SUMS"
+(
+  list=$(mktemp)
+  trap 'rm -f -- "$list"' EXIT
+  sha256sum azure_iot-0.1.0-source.tar.gz manifest.json verify_bundle.py >"$list"
+  cmp "$list" SHA256SUMS
+)
 sha256sum --strict --check SHA256SUMS
 python3 -I -B verify_bundle.py --tag v0.1.0 --revision "$rev"
 ```
 
-Review the names and all three successful checksum lines before using
-the verifier. The source archive is for inspection and the local smoke
+The comparison requires all three exact filenames and digests before
+running downloaded code. The archive is for inspection and the local smoke
 test in the [README](../README.md#try-the-local-module). To pin a public
 Git dependency and install the matching archive, use the same reviewed
 commit in a clean checkout as described below.
