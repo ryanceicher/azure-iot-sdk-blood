@@ -7,7 +7,7 @@ following against disposable local peers.
 
 ```sh
 make sdk-build
-python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force --case worker-fair
+python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force --case worker-fair --case worker-read-error
 ```
 
 The two shutdown cases build on the same sequence. The peer serves a full desired
@@ -21,7 +21,8 @@ A gap in desired versions pauses admission and triggers a full GET. The
 worker resumes from a snapshot with threshold 40. It also requests a
 snapshot after reconnect if needed. A failed read, a stale response with
 no baseline, a rejected report, a failed delivery or overflow ends the
-example. A supervisor can decide whether to reopen. This is a one-setting
+example. In `worker-read-error` the peer rejects the recovery GET and the example
+reports the failed read ID before exiting. A supervisor can decide whether to reopen. This is a one-setting
 policy. It does not merge arbitrary JSON or persist data.
 
 Route disposable binary messages to `input1`. The first byte must meet

@@ -377,6 +377,15 @@ def worker(lab, app, mode):
         peer.ack(mid)
         peer.ack(output(peer, bytes([31]), props))
         patch(5, 1)
+        if mode == "read-error":
+            twin_request(peer, GET, 500, b"{}")
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 failed\nStopped early, unread 0\n",
+            )
+            return
         twin_request(peer, GET, 200, b'{"desired":{"$version":5,"threshold":40}}')
         twin_request(peer, REPORT, 204, b"", b'{"threshold":40}')
         peer.input(bytes([32]), SOURCE, mid=10)
@@ -670,7 +679,7 @@ SCENARIOS = {
     "twins": (twins, "exercise"),
     **{
         "worker-" + mode: (lambda lab, app, mode=mode: worker(lab, app, mode), "worker")
-        for mode in ("drain", "force", "fair")
+        for mode in ("drain", "force", "fair", "read-error")
     },
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),

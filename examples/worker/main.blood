@@ -160,7 +160,16 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
                 std.sys.Stdio.eprintln("Send $n acknowledged")
             },
             .Overflow => fail .ReopenRequired,
-            .TwinFailed { .. } => return false,
+            .TwinFailed { id } => {
+                if id is .Some(read) {
+                    if state.reading != id { return false }
+                    let n = read.number()
+                    std.sys.Stdio.eprintln("Read $n failed")
+                } else {
+                    std.sys.Stdio.eprintln("Unsolicited twin failed")
+                }
+                return false
+            },
             _ => {},
         }
     }
