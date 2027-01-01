@@ -1,8 +1,9 @@
 # Azure IoT SDK for Blood
 
 Build an Azure IoT Edge module in Blood. This independent community project
-is unaffiliated with Microsoft. The first development version targets Blood
-0.0.30 on Linux AMD64 and uses the Azure IoT C SDK behind a Blood API.
+is unaffiliated with Microsoft. The [proposed v0.1.0 support contract](docs/compatibility.md#v010-support-contract)
+targets Blood 0.0.30 on Linux AMD64 with IoT Edge 1.6 workload identity.
+It supports one active module client per process over the Azure IoT C SDK.
 
 A single application loop can receive binary messages, send on a named or
 default output, follow connection and delivery events, read a module twin,
