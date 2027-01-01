@@ -591,8 +591,11 @@ def deadline(signum, frame):
     raise RuntimeError("scenario exceeded its wall-clock deadline")
 
 
-def verify(binaries, scenarios, *, directory=None):
-    directory = directory or ROOT / "dist/verification"
+def verify(binaries, scenarios):
+    return verify_cases(binaries, scenarios, directory=ROOT / "dist/verification")
+
+
+def verify_cases(binaries, scenarios, *, directory):
     directory.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC)
     path = directory / (started.strftime("%Y%m%dT%H%M%S.%fZ") + ".json")

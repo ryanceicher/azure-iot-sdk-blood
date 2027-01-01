@@ -98,9 +98,9 @@ CASES = {
 def probe(directory):
     binaries = {name: ROOT / "dist" / name for name in ("exercise", "filter", "invoke")}
     with patch.dict(verifier.SCENARIOS, {**CASES, "negative": (fail_probe, "filter")}):
-        verifier.verify(binaries, CASES, directory=directory)
+        verifier.verify_cases(binaries, CASES, directory=directory)
         try:
-            verifier.verify(binaries, ["negative"], directory=directory)
+            verifier.verify_cases(binaries, ["negative"], directory=directory)
         except RuntimeError as error:
             print(error, file=sys.stderr)
             return
