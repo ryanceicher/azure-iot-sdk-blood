@@ -314,7 +314,7 @@ def twins(lab, app):
         finish(child)
 
 
-def worker(lab, app, forced):
+def worker(lab, app, mode):
     with lab.run(app) as child, lab.accept() as peer:
 
         def expect(lines):
@@ -334,6 +334,31 @@ def worker(lab, app, forced):
 
         peer.connack()
         twin_request(peer, GET, 200, b'{"desired":{"$version":1,"threshold":10}}')
+        if mode == "fair":
+            topic, data, mid = peer.publication()
+            require(
+                topic.startswith(REPORT + "?$rid=") and data == b'{"threshold":10}', "bad report"
+            )
+            if mid:
+                peer.ack(mid)
+            peer.input(b"A", SOURCE)
+            patch(2, 20)
+            expect(b"Applied 10\nDeferred input\nApplied 20\n")
+            peer.publish(TWIN_RES + "204/?$rid=" + topic.split("?$rid=")[1], b"")
+            mid = output(peer, b"A", {"$.on": "output1"})
+            peer.input(b"B", SOURCE, mid=8)
+            patch(3, 30)
+            expect(b"Report 1 confirmed\nDeferred input\nApplied 30\n")
+            peer.ack(mid)
+            twin_request(peer, REPORT, 204, b"", b'{"threshold":30}')
+            peer.ack(output(peer, b"B", {"$.on": "output1"}))
+            peer.input(b"stop", SOURCE, name="stop", mid=9)
+            finish(
+                child,
+                expected=b"Send 2 acknowledged\nReport 3 confirmed\n"
+                b"Send 4 acknowledged\nDraining\nDrained\n",
+            )
+            return
         twin_request(peer, REPORT, 204, b"", b'{"threshold":10}')
         require({DESIRED + "#", INPUTS} <= peer.subscriptions, "missing worker subscriptions")
         patch(2, 20)
@@ -366,7 +391,7 @@ def worker(lab, app, forced):
         while len(peer.acks) < 6:
             require(peer.receive() is None, "submitted after stop")
         require(peer.acks == list(range(7, 13)), "wrong worker input acknowledgments")
-        if forced:
+        if mode == "force":
             finish(child, 2, b"Unconfirmed 7\nStopped early, unread 0\n", timeout=4)
             require(time.monotonic() - started >= 0.95, "worker skipped the drain")
         else:
@@ -643,8 +668,10 @@ SCENARIOS = {
     "multiple": (multi, "exercise"),
     "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
-    "worker-drain": (lambda lab, app: worker(lab, app, False), "worker"),
-    "worker-force": (lambda lab, app: worker(lab, app, True), "worker"),
+    **{
+        "worker-" + mode: (lambda lab, app, mode=mode: worker(lab, app, mode), "worker")
+        for mode in ("drain", "force", "fair")
+    },
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),
     "forward": (route, "filter"),

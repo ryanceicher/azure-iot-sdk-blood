@@ -7,10 +7,10 @@ following against disposable local peers.
 
 ```sh
 make sdk-build
-python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force
+python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force --case worker-fair
 ```
 
-The two cases build on the same sequence. The peer serves a full desired
+The two shutdown cases build on the same sequence. The peer serves a full desired
 snapshot at version 1 with an integer `threshold` of 10, then patches it to
 20. Worker reports the applied value and checks the status and operation
 ID. It ignores the duplicate version 2. A value outside 0 through 255,
@@ -30,7 +30,11 @@ An input PUBACK can precede processing. The worker uses one pending SDK
 slot, coalesces pending setting changes to the latest value and holds at most one
 additional eligible input on backpressure. It retries that input after the
 accepted operation finishes, using the decision made at receipt. It drops
-further inputs when the buffer is full. Only an accepted operation has an
+further inputs when the buffer is full. When both reports and buffered
+inputs are ready it alternates between them. The `worker-fair` case holds a
+report open during a new patch and input, then delays delivery while the
+next patch and input arrive. It checks both IDs and the latest reported
+threshold. Only an accepted operation has an
 ID. A matching output PUBACK confirms peer receipt, with no guarantee of
 downstream handling. A production application that cannot tolerate loss
 needs separate durable storage and deduplication.

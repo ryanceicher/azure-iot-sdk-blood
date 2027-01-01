@@ -8,6 +8,7 @@ priv struct State {
     threshold: Option<u64> = .None,
     refresh: bool = false,
     dirty: bool = false,
+    last_report: bool = false,
     reading: Option<azure_iot.OperationId> = .None,
     reporting: Option<azure_iot.OperationId> = .None,
     sending: Option<azure_iot.OperationId> = .None,
@@ -63,14 +64,18 @@ priv fn submit(mut client: azure_iot.ModuleClient, mut state: State)
         return
     }
     if !state.synced { return }
-    if state.dirty && state.threshold is .Some(value) {
+    // Alternate when both queues have work, even under a stream of patches.
+    let input_due = state.last_report && state.deferred.is_some()
+    if state.dirty && !input_due && state.threshold is .Some(value) {
         let id = client.report("{\"threshold\":$value}")?
         state.reporting = .Some(id)
         state.dirty = false
+        state.last_report = true
         return
     }
     if state.deferred is .Some(message) {
         state.sending = .Some(client.send_to_output("output1", message)?)
+        state.last_report = false
         state.deferred = .None
     }
 }
@@ -92,6 +97,7 @@ priv fn forward(mut client: azure_iot.ModuleClient, mut state: State, move messa
         e => fail e,
     }
     state.sending = .Some(id)
+    state.last_report = false
 }
 
 priv fn serve(mut client: azure_iot.ModuleClient) -> bool
@@ -126,12 +132,12 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
             },
             .Reported { id, status } => {
                 if state.reporting != .Some(id) { return false }
+                let n = id.number()
                 if status < 200 || status >= 300 {
-                    std.sys.Stdio.eprintln("Report rejected, status $status")
+                    std.sys.Stdio.eprintln("Report $n rejected, status $status")
                     return false
                 }
                 state.reporting = .None
-                let n = id.number()
                 std.sys.Stdio.eprintln("Report $n confirmed")
             },
             .Input { name, message, .. } if state.stop_ms.is_none() => {
@@ -145,12 +151,12 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
             },
             .Delivery { id, outcome } => {
                 if state.sending != .Some(id) { return false }
+                let n = id.number()
                 if outcome != .Acknowledged {
-                    std.sys.Stdio.eprintln("Delivery ended: $outcome")
+                    std.sys.Stdio.eprintln("Send $n ended: $outcome")
                     return false
                 }
                 state.sending = .None
-                let n = id.number()
                 std.sys.Stdio.eprintln("Send $n acknowledged")
             },
             .Overflow => fail .ReopenRequired,
