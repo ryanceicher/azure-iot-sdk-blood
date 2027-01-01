@@ -26,6 +26,7 @@ from edge_peer import (
     require,
     take,
 )
+from method_peer import gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = bytes(range(256))
@@ -449,7 +450,104 @@ def method_opt_out(lab, app):
         finish(child)
 
 
+def invoke(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "invoke", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        method_session(peer)
+        call(peer, "ping", 41, b'{"while":"waiting"}')
+        peer.ack(output(peer, b"*", {}))
+        reply(peer, 41, 200, b'{"while":"waiting"}')
+        server.release.set()
+        finish(child)
+        require(server.seen == {"read", "echo"}, "missing device or module invocation")
+
+
+def invoke_failures(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "invoke-failures", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        method_session(peer)
+        finish(child, timeout=10)
+        require(
+            server.seen
+            == {
+                "missing",
+                "unauthorized",
+                "gatewayTimeout",
+                "redirect",
+                "invalid",
+                "oversize",
+                "slow",
+                "recovered",
+            },
+            "missing gateway failure or recovery",
+        )
+
+
+def invoke_refused(lab, app, fault):
+    tls = fault in ("trust", "hostname")
+    mode = "invoke-tls" if tls else "invoke-workload"
+    with (
+        gateway(lab, fault) as server,
+        lab.run(app, mode, str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        if fault == "sign":
+            lab.workload.sign_status = 500
+        elif fault == "digest":
+            lab.workload.digest = "malformed"
+        elif fault == "bundle":
+            lab.workload.trust_status = 500
+        elif fault == "hostname":
+            lab.workload.certificate = server.pem
+        method_session(peer)
+        finish(child)
+        require(server.attempts == int(tls), "unexpected HTTPS attempts")
+        require(not server.requests, "sent request across failed trust or signing")
+
+
+def invoke_close(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "invoke-close", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        method_session(peer)
+        require(server.accepted.wait(5), "no in-flight call")
+        call(peer, "stop", 42)
+        reply(peer, 42, 200, b"null")
+        finish(child)
+        require(server.seen == {"close"}, "unexpected calls during close")
+
+
+def invoke_paused(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "invoke-paused", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        before = lab.workload.trust_requests
+        method_session(peer)
+        finish(child)
+        require(before == lab.workload.trust_requests, "expired call contacted the workload")
+        require(not server.attempts, "expired call contacted the gateway")
+
+
 SCENARIOS = {
+    "invoke": (invoke, "exercise"),
+    "invoke-failures": (invoke_failures, "exercise"),
+    "invoke-trust": (lambda lab, app: invoke_refused(lab, app, "trust"), "exercise"),
+    "invoke-hostname": (lambda lab, app: invoke_refused(lab, app, "hostname"), "exercise"),
+    "invoke-sign": (lambda lab, app: invoke_refused(lab, app, "sign"), "exercise"),
+    "invoke-digest": (lambda lab, app: invoke_refused(lab, app, "digest"), "exercise"),
+    "invoke-bundle": (lambda lab, app: invoke_refused(lab, app, "bundle"), "exercise"),
+    "invoke-close": (invoke_close, "exercise"),
+    "invoke-paused": (invoke_paused, "exercise"),
     "method-opt-out": (method_opt_out, "exercise"),
     "method-timeout": (lambda lab, app: send_timeout(lab, app, True), "exercise"),
     "methods": (methods, "methods"),
@@ -497,8 +595,10 @@ def verify(binaries, scenarios):
         "peer_python": platform.python_version(),
         "peer_openssl": ssl.OPENSSL_VERSION,
         "fixture_sha256": tool.digest(ROOT / "tools/edge_peer.py").hex(),
+        "gateway_sha256": tool.digest(ROOT / "tools/method_peer.py").hex(),
         "driver_sha256": tool.digest(Path(__file__)).hex(),
         "requested_transport": "MQTT/TLS/TCP",
+        "requested_https": [case for case in scenarios if case.startswith("invoke")],
         "requested_cases": list(scenarios),
         "results": results,
     }
@@ -526,6 +626,7 @@ def verify(binaries, scenarios):
                             sign_requests=lab.workload.sign_requests,
                             observed_transport="MQTT/TLS/TCP" if lab.sessions else None,
                             sessions=lab.sessions,
+                            https=lab.https,
                         )
                 result["status"] = "passed"
             finally:

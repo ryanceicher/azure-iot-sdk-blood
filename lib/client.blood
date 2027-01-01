@@ -14,7 +14,7 @@ pub fn from_environment(options: Options = Options {}) -> ModuleClient
     needs { Edge, std.sys.Env } fails { Error } {
     let config = settings(options)?
     let env = environment()?
-    if Native.abi() != 2 { fail .IncompatibleAdapter }
+    if Native.abi() != 3 { fail .IncompatibleAdapter }
     let code: i32 = 0
     let .Some(handle) = Native.open(config, env.view_of(), mut code) else {
         match code {
@@ -167,6 +167,10 @@ priv fn decode_event(mut client: ModuleClient, h: Header, move body: Vec<u8>, me
             .Reported { id, status: h.status }
         },
         8 => .Overflow,
+        10 => {
+            finish(mut client.ledger, id, .Invoke)?
+            invocation_event(id, h.status, body.view_of())
+        },
         _ => fail .NativeFailure,
     }
     event

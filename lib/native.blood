@@ -1,6 +1,6 @@
 namespace azure_iot
 
-// The wire between Blood and the locally built v2 adapter. No native handles,
+// The wire between Blood and the locally built v3 adapter. No native handles,
 // borrowed slices, or SDK enum values are part of the public event model.
 @derive(Copy)
 @repr(transparent)
@@ -39,9 +39,10 @@ priv extern service Native {
     fn pop(h: Handle, mut body: [u8], mut meta: [u8]) -> i32 = "biot_pop"
     fn send(h: Handle, id: u64, body: [u8], meta: [u8]) -> i32 = "biot_send"
     fn report(h: Handle, id: u64, patch: [u8]) -> i32 = "biot_report"
+    fn invoke(h: Handle, id: u64, path: [u8], body: [u8], port: u32, seconds: u32) -> i32 = "biot_invoke"
     fn respond(h: Handle, token: u64, status: i32, data: [u8]) -> i32 = "biot_respond"
     fn get_twin(h: Handle, id: u64) -> i32 = "biot_get_twin"
 }
 
-/// Grants native access to the workload socket, process environment and MQTT transport.
+/// Grants native access to the workload socket, process environment and MQTT and HTTPS transports.
 pub bundle Edge = { Native }

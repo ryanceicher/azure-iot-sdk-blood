@@ -1,0 +1,53 @@
+namespace invoke
+
+// Run inside an Edge module. Use only synthetic data, as this example prints replies.
+priv fn call(mut client: azure_iot.ModuleClient, args: Vec<str>) -> bool
+    needs { azure_iot.Edge, std.sys.Clock, std.sys.Stdio } fails { azure_iot.Error } {
+    let id = if args[0] == "module" {
+        client.invoke(.Module { device: args[1].clone(), module: args[2].clone() }, args[3], args[4])?
+    } else {
+        client.invoke(.Device { device: args[1].clone() }, args[2], args[3])?
+    }
+    loop {
+        let .Some(event) = client.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .MethodResult { id: received, status, payload } if received == id => {
+                std.sys.Stdio.eprintln("Method returned $status $payload")
+                return status >= 200 && status < 300
+            },
+            .MethodFailed { id: received, reason } if received == id => {
+                std.sys.Stdio.eprintln("Call failed: $reason")
+                return false
+            },
+            .Overflow => fail .ReopenRequired,
+            _ => {},
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, azure_iot.Edge } {
+        let args = std.os.args()
+        if !(args.len() == 5 && args[0] == "module") && !(args.len() == 4 && args[0] == "device") {
+            std.sys.Stdio.eprintln("Expected module DEVICE MODULE METHOD JSON or device DEVICE METHOD JSON")
+            return 64
+        }
+        let client = azure_iot.from_environment() catch {
+            e => {
+                std.sys.Stdio.eprintln("Open failed: $e")
+                return 1
+            },
+        }
+        defer azure_iot.close_quiet(move client)
+        let ok = call(mut client, args) catch {
+            e => {
+                std.sys.Stdio.eprintln("Invocation failed: $e")
+                false
+            },
+        }
+        if ok { 0 } else { 2 }
+    }
+}

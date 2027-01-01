@@ -57,7 +57,7 @@ class Workload(http.server.BaseHTTPRequestHandler):
             status = 500
         if status == 200:
             self.server.signatures.add((unquote(resource), expiry))
-        self.reply({"digest": DIGEST}, status)
+        self.reply({"digest": self.server.digest}, status)
 
     def reply(self, obj, status):
         data = json.dumps(obj).encode()
@@ -119,6 +119,7 @@ class Lab:
         self.workload = workload
         self.tls, self.workload.certificate = certificate(folder, HOST)
         self.sessions = []
+        self.https = None
         self.env = {
             "IOTEDGE_IOTHUBHOSTNAME": HUB,
             "IOTEDGE_GATEWAYHOSTNAME": HOST,
@@ -178,6 +179,7 @@ def laboratory():
         with UnixServer(str(folder / "edge.sock"), Workload) as server:
             server.failed = False
             server.trust_requests = 0
+            server.digest = DIGEST
             server.sign_requests = 0
             server.fail_first_signs = 0
             server.trust_status = server.sign_status = 200

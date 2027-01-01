@@ -37,6 +37,13 @@ expiry, overload and restored subscriptions after opting out. The last case
 withholds PUBACK for about 120 s and checks method subscription recovery.
 Replies use QoS 0.
 
+Use `--case invoke --case invoke-failures --case invoke-close --case invoke-paused`
+to exercise concurrent HTTPS calls, MQTT progress, failures and deadlines.
+Add `--case invoke-trust --case invoke-hostname --case invoke-bundle --case invoke-sign --case invoke-digest`
+for certificate and workload failures. The [gateway peer](../../../tools/method_peer.py)
+uses a temporary loopback port. Check the HTTPS counts and TLS versions in
+the record. Negative trust tests must observe no HTTP request.
+
 Use `--help` for other cases, including `twins`, `overflow`, `restart`
 (about 61 s) and `timeout` (about 120 s). For full evidence run
 `make sdk-check`. It builds a fresh Git consumer and validates the

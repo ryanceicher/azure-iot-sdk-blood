@@ -39,7 +39,7 @@ def workspace(exe, env):
         public and "```text\n" + listing + "```" in guide,
         "review dist/azure_iot.sig and update docs/client.md",
     )
-    for name in ("filter", "exercise", "methods"):
+    for name in ("filter", "exercise", "methods", "invoke"):
         blood("build", name + ".main", "--release", "--frozen", "-o", DIST / name)
     require(lock.read_bytes() == original, "workspace lockfile changed")
 
@@ -49,7 +49,11 @@ def fixture(work, env):
     # Git dependency outside the workspace. Never commit in the user's clone.
     repo = work / "source"
     (repo / "lib/native").mkdir(parents=True)
-    for path in [*(ROOT / "lib").glob("*.blood"), ROOT / "lib/native/edge.c", ROOT / "LICENSE"]:
+    for path in [
+        *(ROOT / "lib").glob("*.blood"),
+        *(ROOT / "lib/native").glob("*.[ch]"),
+        ROOT / "LICENSE",
+    ]:
         shutil.copyfile(path, repo / path.relative_to(ROOT))
 
     def git(*args):
@@ -153,7 +157,13 @@ def downstream(exe, work, env):
     blood("lint", "--frozen")
     blood("build", "--release", "--frozen", "-o", DIST / "consumer")
     require(lock.read_bytes() == original, "consumer lockfile changed")
-    print("Separate Git consumer verified grants and ownership, then built offline")
+    # Verify the full invocation example with only the fetched interface
+    # and the same offline lock, outside the SDK's own workspace.
+    source = (ROOT / "examples/invoke/main.blood").read_text()
+    (project / "main.blood").write_text(source.replace("namespace invoke", "namespace filter", 1))
+    blood("build", "--release", "--frozen", "-o", DIST / "consumer-invoke")
+    require(lock.read_bytes() == original, "invocation consumer lockfile changed")
+    print("Separate Git consumer verified grants and ownership, then built both examples offline")
 
 
 def main():

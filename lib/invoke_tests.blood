@@ -1,0 +1,52 @@
+namespace azure_iot
+
+test "device and module addressing cannot redirect a method" {
+    assert target_path(.Device { device: "peer" })? == "peer"
+    assert target_path(.Module { device: "D-2", module: "module.1" })? == "D-2/modules/module.1"
+    assert target_path(.Module { device: "dev", module: "$$edgeAgent" })? == "dev/modules/%24edgeAgent"
+    for name in ["", ".", "..", "../x", "x?y", "x#y", "x%2fy", "a\x00b", "x@y", "x\r\n"] {
+        assert (try target_path(.Device { device: name.clone() })) == .Err(.InvalidTarget)
+        assert (try target_path(.Module { device: "valid", module: name.clone() })) == .Err(.InvalidTarget)
+    }
+}
+
+test "gateway and caller deadlines are independent" {
+    assert deadline(InvokeOptions {})? == 35
+    assert deadline(InvokeOptions { connect_seconds: 300, response_seconds: 300 })? == 605
+    assert deadline(InvokeOptions { response_seconds: 5, deadline_seconds: 1 })? == 1
+    for invalid in [InvokeOptions { connect_seconds: 301 }, InvokeOptions { gateway_port: 0 },
+                    InvokeOptions { response_seconds: 4 }, InvokeOptions { gateway_port: 65536 },
+                    InvokeOptions { response_seconds: 301 }, InvokeOptions { deadline_seconds: 661 }] {
+        assert (try deadline(invalid)) == .Err(.InvalidOptions)
+    }
+}
+
+test "application errors preserve the JSON value and stay distinct from gateway errors" {
+    let id = OperationId { value: 7 }
+    let reply = r#"{"status":404, "payload":{"n":12345678901234567890,"b":[false, null]}}"#
+    let .MethodResult { status, payload, .. } = invocation_event(id, 200, reply) else {
+        fail std.NotFound {}
+    }
+    assert status == 404 && payload == r#"{"n":12345678901234567890,"b":[false, null]}"#
+    let .MethodFailed { reason, .. } = invocation_event(id, 404, reply) else {
+        fail std.NotFound {}
+    }
+    assert reason == .Gateway { status: 404 }
+    for bad in ["", "null", "[]", "{}", r#"{"status":200}"#, r#"{"payload":null}"#,
+                r#"{"status":-1,"payload":null}"#, r#"{"status":1.5,"payload":true}"#, r#"{"status":"200","payload":null}"#] {
+        assert parse_result(id, bad).is_none()
+    }
+}
+
+test "method response envelope preserves the full JSON depth budget" {
+    let id = OperationId { value: 9 }
+    let body = "0"
+    for _ in 0..128 { body = "[$body]" }
+    let reply = "{\"status\":200,\"payload\":$body}"
+    let .Some(.MethodResult { payload, .. }) = parse_result(id, reply) else {
+        fail std.NotFound {}
+    }
+    assert payload == body
+    let deeper = "{\"status\":200,\"payload\":[$body]}"
+    assert parse_result(id, deeper).is_none()
+}
