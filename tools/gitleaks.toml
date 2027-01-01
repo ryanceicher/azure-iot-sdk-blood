@@ -11,7 +11,7 @@ regex = '''(?i)\b(?:SharedAccessKey|SharedAccessSignature|IOTEDGE_MODULECONNECTI
 [[rules]]
 id = "iot-sas"
 description = "Signed access token"
-regex = '''(?i)\bSharedAccessSignature(?:%20|[ \t]+)[^\s"']*?\bsig(?:=|%3d)[^\s&"']+'''
+regex = '''(?i)\bSharedAccessSignature(?:%20|\+|[ \t]+)[^\s"']*?(?:\b|%26)sig(?:=|%3d)[^\s&"']+'''
 
 [[rules]]
 id = "private-key-header"

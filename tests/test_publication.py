@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 from git_fixture import GitFixture
 
@@ -166,3 +167,23 @@ class PublicationTests(GitFixture):
         self.scan("index")
         self.git("rm", "-qf", "tools/gitleaks.toml")
         self.scan("index", problem="stage tools/gitleaks.toml")
+
+    def test_form_encoded_authorization_field(self):
+        authorization = urlencode({"Authorization": TOKEN})
+        self.stage("data.txt", authorization.encode() + b"\n")
+        with self.subTest(source="index"):
+            self.scan("index", problem="possible secret in blob")
+        data_commit = self.commit()
+        with self.subTest(source="history"):
+            self.scan("history", "--tip", data_commit, problem=data_commit)
+        self.git("rm", "-q", "data.txt")
+        message_commit = self.commit(authorization)
+        with self.subTest(source="message"):
+            self.scan(
+                "history",
+                "--tip",
+                message_commit,
+                "--base",
+                data_commit,
+                problem=f"commit message {message_commit}",
+            )
