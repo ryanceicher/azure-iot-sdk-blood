@@ -35,4 +35,5 @@ The initial development target is Linux AMD64.
 | Staged paths and text | [Index check](tools/repo.py) and [partial staging tests](tests/test_repo.py) |
 | Secrets, generated files and staged policy isolation | [Publication check](tools/publication.py), [regressions](tests/test_publication.py) and [CI](.github/workflows/ci.yml) |
 | Docs, issue forms and PR format | `make docs-check` and [offline evidence parser](tools/pr_gate.py) |
+| Current PR description, reviewed head and linked issue | [PR evidence workflow](.github/workflows/pr-evidence.yml) and [event tests](tests/test_pr_workflow.py) |
 | Scope, credible proof and review independence | [Maintainer judgment](MAINTAINERS.md) |

@@ -1,0 +1,64 @@
+name: Check PR description
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: pr-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: PR evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read the parser and dependency pins from the receiving branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/pr_gate.py
+            /tools/requirements-markdown.txt
+      - name: Install the parser dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/evidence"
+          "$RUNNER_TEMP/evidence/bin/python" -m pip install --only-binary=:all: \
+            --require-hashes -r tools/requirements-markdown.txt
+      - name: Validate the current description and linked issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          python="$RUNNER_TEMP/evidence/bin/python"
+          issue=$("$python" -I -B -W error tools/pr_gate.py --event "$GITHUB_EVENT_PATH")
+
+          # A manual rerun can have an old event body at the same commit.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER" > "$RUNNER_TEMP/current.json"
+          "$python" -I - "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/current.json" <<'PY'
+          import json, pathlib, sys
+          event, current = (json.loads(pathlib.Path(p).read_bytes()) for p in sys.argv[1:])
+          if event["pull_request"]["body"] != current["body"]:
+              sys.exit("Description changed. Check the latest edit instead of rerunning an old event.")
+          PY
+
+          if [[ "$issue" == exempt ]]; then
+            echo "Checked the current head and maintainer exception."
+            exit 0
+          fi
+          [[ "$issue" =~ ^[1-9][0-9]*$ ]] || exit 1
+          path="repos/$GITHUB_REPOSITORY/issues/$issue"
+          if ! url=$(gh api "$path" --jq 'select(has("pull_request") | not) | .url' 2>/dev/null) ||
+             [[ "$url" != "$GITHUB_API_URL/$path" ]]; then
+            echo "Use Closes #123 with an accessible issue in this repository. Check API access if it exists." >&2
+            exit 1
+          fi
+          echo "Checked the current head and local issue #$issue."
