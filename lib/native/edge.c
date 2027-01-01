@@ -10,6 +10,7 @@
 #include <azureiot/iothub_module_client_ll.h>
 #include <azureiot/iothubtransportmqtt.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,6 +374,8 @@ int32_t biot_report(Client *c, uint64_t id, const unsigned char *data, size_t si
 
 static const char *field(const unsigned char **cursor, const unsigned char *end) {
     const unsigned char *start = *cursor;
+    if (start >= end)
+        return NULL;
     const unsigned char *nul = memchr(start, 0, (size_t)(end - start));
     if (!nul)
         return NULL;
