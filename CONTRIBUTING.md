@@ -35,6 +35,24 @@ destination and outgoing commits, including earlier states removed from the tip.
 A fast-forward creates no merge commit. GitHub protection is the final control
 on `main`. Never bypass a hook or push directly to `main`.
 
+## T3 Code worktrees
+
+The tracked [project settings](t3.json) default new threads to linked worktrees.
+Review the configuration and trust the clone and its origin before enabling
+project scripts. **Setup Worktree** runs synchronously for a clean topic branch
+at the local `origin/main` revision. It calls `make setup-worktree`, which installs
+the pinned tools, verifies Blood, copies the official skill, installs the shared
+hooks and runs the doctor. Initial setup requires network access.
+
+Automatic setup stops on a changed, detached, dirty or default branch, or when
+the remote base is unavailable. Inspect the revision and any local changes
+before running `make setup-worktree` manually. For untrusted changes, use a
+separate disposable clone without automatic setup. The branch check assumes
+you trust the remote and the tracked configuration.
+
+**Doctor** verifies the compiler and skill. **Check** runs the full local gate.
+These scripts also work as `make doctor` and `make check` without T3 Code.
+
 ## Check a change
 
 - Work on repository tooling under [tools](tools/repo.py) and exercise it with

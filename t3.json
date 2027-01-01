@@ -1,0 +1,23 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Setup Worktree",
+      "command": "if branch=$(git symbolic-ref -q --short HEAD) && test \"$branch\" != main && base=$(git rev-parse --verify refs/remotes/origin/main) && test \"$(git rev-parse HEAD)\" = \"$base\" && dirty=$(git status --porcelain --untracked-files=all) && test -z \"$dirty\"; then exec make setup-worktree; fi; echo 'Skipped automatic setup. Review the checkout and run make setup-worktree if trusted.' >&2; exit 1",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Doctor",
+      "command": "make doctor",
+      "icon": "configure"
+    },
+    {
+      "name": "Check",
+      "command": "make check",
+      "icon": "test"
+    }
+  ]
+}
