@@ -58,21 +58,6 @@ Use `--help` for other cases, including `twins`, `overflow`, `restart`
 `make sdk-check`. It builds a fresh Git consumer and validates the
 [compatibility inventory](../../../docs/compatibility.md) against the run.
 
-## Inspect and finish
-
-Reopen the printed JSON path under `dist/verification/`. Check the expected
-cases, outcome, head, dirty flag, binary digests, workload counts, observed
-transport, elapsed times and packet IDs. Missing CONNECT is expected in
-several negative cases. For `restart` compare both session records, the
-repeated ID, DUP flag and later acknowledged publication. Preserve failed
-attempts alongside recovery. A passing local simulation establishes no
-downstream route or cloud receipt.
-
-The harness terminates child processes and releases listeners, sockets and
-temporary keys on exit. If interrupted, confirm the port is free and use
-only the run's own temporary directory for cleanup. Keep generated reports
-out of the index. Summarize evidence without payloads or credentials.
-
 ## Interrupted twins
 
 After `make sdk-build`, run the six short cases in the regular SDK suite
@@ -97,3 +82,18 @@ must leave the exact operation unconfirmed. The slow case withholds both
 responses, checks the GET failure first and the report status 408 second,
 then injects delayed replies during a successful read and report. Require
 a passed record for each requested case. Ordinary runs omit the slow case.
+
+## Inspect and finish
+
+Reopen the printed JSON path under `dist/verification/`. Check the expected
+cases, outcome, head, dirty flag, binary digests, workload counts, observed
+transport, elapsed times and packet IDs. Missing CONNECT is expected in
+several negative cases. For `restart` compare both session records, the
+repeated ID, DUP flag and later acknowledged publication. Preserve failed
+attempts alongside recovery. A passing local simulation establishes no
+downstream route or cloud receipt.
+
+The harness terminates child processes and releases listeners, sockets and
+temporary keys on exit. If interrupted, confirm the port is free and use
+only the run's own temporary directory for cleanup. Keep generated reports
+out of the index. Summarize evidence without payloads or credentials.
