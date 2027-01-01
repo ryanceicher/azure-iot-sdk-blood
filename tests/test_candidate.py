@@ -70,6 +70,11 @@ class CandidateTests(unittest.TestCase):
                     candidate.compare(initial, other)
 
     def test_early_peer_close_retains_checkpoint(self):
+        for fault in (EOFError, IndexError, KeyError):
+            with self.subTest(fault=fault):
+                self.check_disconnect(fault)
+
+    def check_disconnect(self, fault):
         output = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as work,
@@ -78,7 +83,7 @@ class CandidateTests(unittest.TestCase):
             patch.object(offline.subprocess, "run"),
             patch.object(offline, "build", return_value={"binary_sha256": "x"}),
             patch.object(offline, "digest", return_value="x"),
-            patch.object(offline, "exchange", side_effect=EOFError("private detail")),
+            patch.object(offline, "exchange", side_effect=fault("private detail")),
             contextlib.redirect_stdout(output),
         ):
             offline.main("blood", "a" * 40, "file:///fixture")
