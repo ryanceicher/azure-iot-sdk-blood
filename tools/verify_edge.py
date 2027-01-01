@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import os
 import platform
+import select
 import signal
 import ssl
 import subprocess
@@ -312,6 +314,66 @@ def twins(lab, app):
         finish(child)
 
 
+def worker(lab, app, forced):
+    with lab.run(app) as child, lab.accept() as peer:
+
+        def expect(lines):
+            # Synchronize with the application before releasing the PUBACK.
+            # Input PUBACK alone does not prove the event reached the owner.
+            received = b""
+            while len(received) < len(lines):
+                require(select.select([child.stderr], [], [], 4)[0], "worker stalled")
+                chunk = os.read(child.stderr.fileno(), 4096)
+                require(chunk, "worker stopped early")
+                received += chunk
+            require(received == lines, "unexpected worker transition")
+
+        def patch(version, threshold):
+            body = json.dumps({"$version": version, "threshold": threshold}).encode()
+            peer.publish(DESIRED + "?$version=" + str(version), body)
+
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1,"threshold":10}}')
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":10}')
+        require({DESIRED + "#", INPUTS} <= peer.subscriptions, "missing worker subscriptions")
+        patch(2, 20)
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":20}')
+        patch(2, 1)
+        patch(3, 256)
+        peer.input(bytes([15]), SOURCE, mid=7)  # Below the last valid threshold.
+        peer.input(bytes([30]), SOURCE, mid=8)
+        props = {"$.on": "output1"}
+        mid = output(peer, bytes([30]), props)
+        peer.input(bytes([31]), SOURCE, mid=9)
+        expect(
+            b"Applied 10\nReport 1 confirmed\nApplied 20\nReport 2 confirmed\n"
+            b"Ignored stale update\nNo valid threshold\nDeferred input\n"
+        )
+        peer.ack(mid)
+        peer.ack(output(peer, bytes([31]), props))
+        patch(5, 1)
+        twin_request(peer, GET, 200, b'{"desired":{"$version":5,"threshold":40}}')
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":40}')
+        peer.input(bytes([32]), SOURCE, mid=10)
+        peer.input(bytes([50]), SOURCE, mid=11)
+        mid = output(peer, bytes([50]), props)
+        started = time.monotonic()
+        peer.input(b"stop", SOURCE, name="stop", mid=12)
+        expect(
+            b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+            b"Applied 40\nReport 6 confirmed\nDraining\n"
+        )
+        while len(peer.acks) < 6:
+            require(peer.receive() is None, "submitted after stop")
+        require(peer.acks == list(range(7, 13)), "wrong worker input acknowledgments")
+        if forced:
+            finish(child, 2, b"Unconfirmed 7\nStopped early, unread 0\n", timeout=4)
+            require(time.monotonic() - started >= 0.95, "worker skipped the drain")
+        else:
+            peer.ack(mid)
+            finish(child, expected=b"Send 7 acknowledged\nDrained\n")
+
+
 METHODS = "$iothub/methods/POST/"
 
 
@@ -581,6 +643,8 @@ SCENARIOS = {
     "multiple": (multi, "exercise"),
     "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
+    "worker-drain": (lambda lab, app: worker(lab, app, False), "worker"),
+    "worker-force": (lambda lab, app: worker(lab, app, True), "worker"),
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),
     "forward": (route, "filter"),
@@ -663,9 +727,15 @@ if __name__ == "__main__":
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
     parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
+    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
     parser.add_argument("--case", action="append", choices=SCENARIOS)
     args = parser.parse_args()
     verify(
-        {"filter": args.filter, "exercise": args.exercise, "methods": args.methods},
+        {
+            "filter": args.filter,
+            "exercise": args.exercise,
+            "methods": args.methods,
+            "worker": args.worker,
+        },
         dict.fromkeys(args.case) if args.case else SCENARIOS,
     )

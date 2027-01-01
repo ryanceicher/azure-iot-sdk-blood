@@ -20,6 +20,7 @@ examples/*
 !examples/filter/
 !examples/invoke/
 !examples/methods/
+!examples/worker/
 examples/*/*
 !examples/*/*.blood
 !tests/

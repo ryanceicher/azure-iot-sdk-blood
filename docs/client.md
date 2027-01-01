@@ -312,6 +312,9 @@ backend status. Treat a 2xx result as success and inspect all others.
 
 ## Shutdown
 
+The [long-running worker](../examples/worker/README.md) applies a threshold,
+reports changes, handles a full send queue and drains on a control input.
+
 Stop submitting work and poll until `pending() == 0` or the application's
 deadline expires. Call `azure_iot.close(move client)` exactly once. It returns
 a `CloseReport` with `unread` owned events, `unconfirmed` reservations

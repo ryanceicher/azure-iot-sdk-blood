@@ -15,7 +15,7 @@ COPY examples/ examples/
 COPY tests/ tests/
 COPY docs/client.md docs/client.md
 RUN make setup-blood setup-native doctor sdk-build && \
-    for app in filter invoke methods; do \
+    for app in filter invoke methods worker; do \
       readelf -d "dist/$app" | grep NEEDED || exit 1; \
     done
 
@@ -32,7 +32,7 @@ FROM ${BASE} AS module
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     --no-install-recommends libcurl4t64 libssl3t64 libuuid1 && \
     rm -rf /var/lib/apt/lists/*
-COPY --from=build --chmod=0555 /src/dist/filter /src/dist/invoke /src/dist/methods /opt/module/
+COPY --from=build --chmod=0555 /src/dist/filter /src/dist/invoke /src/dist/methods /src/dist/worker /opt/module/
 COPY --from=build /src/dist/native/sdk/licenses/ /usr/share/doc/azure_iot/native/
 COPY LICENSE /usr/share/doc/azure_iot/LICENSE
 RUN for app in /opt/module/*; do ldd "$app" && ! ldd "$app" | grep 'not found' || exit 1; done

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["lib", "examples/filter", "examples/methods", "examples/invoke", "tests/module"]
+    members: ["lib", "examples/filter", "examples/methods", "examples/invoke", "examples/worker", "tests/module"]
     toolchain: "0.0.30"
 }

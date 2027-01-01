@@ -43,7 +43,7 @@ versions and the resulting image digest. Record the source commit, base
 digest, module digest and dependency list for each run. Retest all stages
 when refreshing the base.
 
-The build runs `readelf -d` on filter, methods and invoke. Each needs
+The build runs `readelf -d` on filter, methods, invoke and worker. Each needs
 libm.so.6, libc.so.6, libcurl.so.4, libssl.so.3, libcrypto.so.3 and
 libuuid.so.1. Use a fresh build without the layer cache to see this output
 again. The final stage runs `ldd` inside the image and contains no compiler.
@@ -72,6 +72,7 @@ Expect JSON with both image identities, resolved libraries and two results.
   checks one authenticated HTTPS request. The application returns status
   200 and a null payload.
 
+Use the entry point `/opt/module/worker` for the [long-running example](../examples/worker/README.md).
 The verifier uses local images only and removes its temporary containers
 and socket directory. Remove the two local image tags with `podman rmi`
 when finished. No registry push is required.
