@@ -28,7 +28,7 @@ COPY tools/ tools/
 USER 10001:10001
 ENTRYPOINT ["python3", "-E", "-s", "-B", "-u", "tools/image_peer.py"]
 
-FROM ${BASE} AS module
+FROM ${BASE} AS runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     --no-install-recommends libcurl4t64 libssl3t64 libuuid1 && \
     rm -rf /var/lib/apt/lists/*
@@ -38,3 +38,10 @@ COPY LICENSE /usr/share/doc/azure_iot/LICENSE
 RUN for app in /opt/module/*; do ldd "$app" && ! ldd "$app" | grep 'not found' || exit 1; done
 USER 10001:10001
 ENTRYPOINT ["/opt/module/filter"]
+
+# Explicit test target only. Keep the shipped module stage last.
+FROM runtime AS acceptance
+COPY --from=build --chmod=0555 /src/dist/exercise /opt/module/exercise
+ENTRYPOINT ["/opt/module/exercise", "acceptance"]
+
+FROM runtime AS module
