@@ -216,6 +216,9 @@ to exercise the example and its failure cases using only local fixtures.
 
 ## Invoke a direct method
 
+Use synthetic arguments only. The example prints status and suppresses non-null
+reply data. See [diagnostics and operator responsibilities](trust.md).
+
 Use the [caller example](../examples/invoke/main.blood) inside an Edge module.
 The same client can receive and invoke methods. Calling requires no input or
 method subscription. Pass the target as a named variant to keep the device

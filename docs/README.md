@@ -12,6 +12,7 @@ Deployment and cloud delivery are unverified.
 - [Verify the Blood toolchain](toolchain.md)
 - [Check a change](../CONTRIBUTING.md#check-a-change)
 - [Prepare a pull request](../CONTRIBUTING.md#pull-requests)
+- [Review trust boundaries and safe diagnostics](trust.md)
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
 - [Understand merge review](../MAINTAINERS.md#merge-review)
 - [Read the project license](../LICENSE)
