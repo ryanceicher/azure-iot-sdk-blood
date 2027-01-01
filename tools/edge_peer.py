@@ -158,7 +158,7 @@ class Lab:
             conn.settimeout(6)
             with self.tls.wrap_socket(conn, server_side=True) as sock:
                 peer = Peer(sock)
-                peer.connect(self.workload.signatures)
+                peer.connect(self.workload.signatures, self.workload.digest)
                 self.sessions.append(peer.stats)
                 yield peer
 
@@ -249,7 +249,7 @@ class Peer:
                 return op, self.read(n)
         raise ValueError("malformed MQTT length")
 
-    def connect(self, signatures):
+    def connect(self, signatures, expected_digest=DIGEST):
         op, data = self.packet()
         protocol, rest = take(data)
         require(op == 16 and protocol == b"MQTT" and rest[0] == 4, "expected MQTT 3.1.1")
@@ -261,7 +261,10 @@ class Peer:
         require(user.decode().startswith(HUB + "/" + IDENTITY + "/?api-version="), "wrong username")
         scheme, fields = password.decode().split(" ", 1)
         token = dict(parse_qsl(fields, strict_parsing=True))
-        require(scheme == "SharedAccessSignature" and token.get("sig") == DIGEST, "wrong signer")
+        require(
+            scheme == "SharedAccessSignature" and token.get("sig") == expected_digest,
+            "wrong signer",
+        )
         require((token["sr"], token["se"]) in signatures, "CONNECT did not use workload signature")
 
     def connack(self, status=0, *, resumed=False):

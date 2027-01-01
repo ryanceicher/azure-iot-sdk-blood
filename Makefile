@@ -64,6 +64,7 @@ sdk-build: native
 
 sdk-check: native
 	$(SDK_TOOL)
+	$(PYTHON) -E -s -B -W error tools/check_rotation.py
 
 check: repository-check blood-check sdk-check
 

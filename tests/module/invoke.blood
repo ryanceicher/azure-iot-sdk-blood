@@ -81,6 +81,7 @@ priv fn exercise_calls(mode: str, port: u32) -> bool
     }
     match mode {
         "invoke" => invoke_both(mut c, options)?,
+        "rotate-https" => rotated_https(mut c, options)?,
         "invoke-failures" => {
             expect_failure(mut c, options, "missing", .Gateway { status: 404 })?
             expect_failure(mut c, options, "unauthorized", .Gateway { status: 401 })?

@@ -97,3 +97,36 @@ The harness terminates child processes and releases listeners, sockets and
 temporary keys on exit. If interrupted, confirm the port is free and use
 only the run's own temporary directory for cleanup. Keep generated reports
 out of the index. Summarize evidence without payloads or credentials.
+
+## Authentication rehearsal
+
+Run on a clean reviewed revision with a free loopback MQTT port. Rebuild
+both binaries before collecting evidence. Retain the commit and binary
+digests alongside the summary. Use only these disposable peers.
+
+```sh
+set -eu
+git rev-parse HEAD
+make sdk-build
+sha256sum dist/exercise dist/filter
+python3 -E -s -B tools/check_rotation.py
+python3 -E -s -B tools/check_rotation.py --real-renewal >dist/renewal.json
+```
+
+The default check is also part of `make sdk-check`. It replaces MQTT and
+HTTPS trust anchors and drops a connection to test signing failure and
+recovery. This short control cannot demonstrate renewal. The opt-in run
+keeps a module alive across the actual refresh threshold, answering
+keepalives. Allow about 48 minutes, with a 3,060-second deadline for the
+renewal case and 35 seconds for each rotation. Do not suspend the host.
+
+Require a zero exit and three passed results including `real-renewal`.
+A missing case or report is incomplete. The renewal case requires two
+authenticated sessions, three signing attempts including one temporary
+failure, one MQTT trust fetch, a different signed expiry, a correlated
+telemetry delivery, input acknowledgment, twin snapshot and patch, and
+method ping on each session. The rotation cases check rejection and
+recovery on MQTT reopen and HTTPS per-call trust fetch. Keep timing,
+counts and outcomes only. No identity, key, token, certificate, request
+or response belongs in evidence. The fixture cannot establish live
+authorization or production certificate rollout.
