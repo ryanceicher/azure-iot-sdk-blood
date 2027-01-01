@@ -205,3 +205,9 @@ class EvidenceTests(unittest.TestCase):
             end = body.index("-->", start) + 3
             body = body[:start] + value + body[end:]
         self.check(body, valid=True)
+
+    def test_compound_and_unterminated_html_comments_cannot_hide_a_pr(self):
+        for opener in ("<!-- note --> <!--", "<!-- note --!> <!--", "<!-- note --> <div hidden>"):
+            with self.subTest(opener=opener):
+                self.check(f"{opener}\n\n{EXAMPLE}\n<!-- end -->")
+        self.check("<!-- a complete standalone comment -->\n\n" + EXAMPLE, valid=True)

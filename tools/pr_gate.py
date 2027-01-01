@@ -23,12 +23,22 @@ PLACEHOLDER = re.compile(
 MARKDOWN = MarkdownIt("commonmark").enable("strikethrough")
 
 
+def validate_html(token):
+    # A CommonMark HTML block can continue after the first comment closes.
+    # Accept a single well-formed comment only, with no trailing raw markup.
+    if token.type in {"html_block", "html_inline"} and not re.fullmatch(
+        r"<!--(?!>|->)(?:(?!--).)*-->", token.content.strip(), re.S
+    ):
+        raise ValueError("Use visible Markdown and complete HTML comments without extra markup")
+
+
 def visible_lines(body):
     """Read top-level sections and paragraphs, ignoring hidden reference definitions."""
     tokens = MARKDOWN.parse(body)
     for i, token in enumerate(tokens):
-        if token.type == "html_block" and not token.content.lstrip().startswith("<!--"):
-            raise ValueError("Use visible Markdown without raw HTML for PR evidence")
+        validate_html(token)
+        for child in token.children or ():
+            validate_html(child)
         if token.level != 0:
             continue
         if token.type == "fence":
@@ -43,8 +53,6 @@ def visible_lines(body):
         for part in paragraph.children:
             if part.type in ("s_open", "s_close"):
                 raise ValueError("Remove struck-through evidence")
-            if part.type == "html_inline" and not part.content.startswith("<!--"):
-                raise ValueError("Use visible Markdown without raw HTML for PR evidence")
             if part.type in ("hardbreak", "softbreak"):
                 lines.append("")
             elif part.type == "text":

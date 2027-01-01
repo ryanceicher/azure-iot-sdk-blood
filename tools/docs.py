@@ -49,6 +49,8 @@ def markdown(text):
 
 def check_links(pages, paths):
     parts = {name: markdown(body) for name, body in pages.items()}
+    index = "docs/README.md"
+    unlinked = {path for path in pages if path.startswith("docs/")} - {index}
     for name, (links, _) in parts.items():
         for link in links:
             url = urlsplit(link)
@@ -65,11 +67,10 @@ def check_links(pages, paths):
                 raise ValueError(f"{name} links to a missing file {target!a}")
             if url.fragment and target in parts and unquote(url.fragment) not in parts[target][1]:
                 raise ValueError(f"{name} links to a missing heading in {target!a}")
-    index = "docs/README.md"
-    guides = {path for path in pages if path.startswith("docs/")} - {index}
-    for guide in guides:
-        if posixpath.relpath(guide, "docs") not in parts[index][0]:
-            raise ValueError(f"Link {guide!a} from {index}")
+            if name == index:
+                unlinked.discard(target)
+    if unlinked:
+        raise ValueError(f"Link {min(unlinked)!a} from {index}")
 
 
 def check_forms():

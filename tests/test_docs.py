@@ -98,3 +98,23 @@ class DocumentationTests(GitFixture):
         data = (self.root / name).read_bytes()
         self.stage(name, data.replace(b"## Before", b"<!--\n## Before\n-->"))
         self.check("template sections")
+
+    def test_compound_comment_cannot_hide_a_required_section(self):
+        name = ".github/pull_request_template.md"
+        body = (self.root / name).read_bytes()
+        self.stage(
+            name, body.replace(b"## Before", b"<!-- note --> <!--\n\n## Before\n\n<!-- end -->")
+        )
+        self.check("HTML")
+
+    def test_index_links_use_decoded_normalized_targets(self):
+        self.stage("docs/fixture.md", b"# Start\n")
+        self.stage("docs/a β.md", b"# Start\n")
+        index = "docs/README.md"
+        data = (self.root / index).read_bytes()
+        for link in ("./fixture.md", "fixture.md#start", "sub/../fixture.md"):
+            with self.subTest(link=link):
+                self.stage(
+                    index, data + f"\n[Guide]({link})\n\n[Extra](a%20%CE%B2.md#start)\n".encode()
+                )
+                self.check()
