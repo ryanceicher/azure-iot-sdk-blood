@@ -50,12 +50,14 @@ class DocumentationTests(GitFixture):
 
     def test_links_anchors_and_unindexed_guides(self):
         self.check()
+        # Keep the headings referenced from the first-run guide intact.
+        readme = (self.root / "README.md").read_bytes()
         for target, error in (
             ("missing.md", "missing file"),
             ("README.md#unknown", "missing heading"),
         ):
-            self.stage("README.md", f"[bad]({target})\n".encode())
-            (self.root / "README.md").write_bytes(b"fixed on disk\n")
+            self.stage("README.md", readme + f"\n[bad]({target})\n".encode())
+            (self.root / "README.md").write_bytes(readme)
             self.check(error)
             self.git("add", "README.md")
             self.check()
@@ -86,11 +88,12 @@ class DocumentationTests(GitFixture):
                 self.check()
 
     def test_reference_links_titles_and_headings_with_code(self):
+        readme = (self.root / "README.md").read_bytes()
         for body in ('[see](absent.md "Missing")', "[see][missing]\n\n[missing]: absent.md"):
             with self.subTest(body=body):
-                self.stage("README.md", (body + "\n").encode())
+                self.stage("README.md", readme + f"\n{body}\n".encode())
                 self.check("missing file")
-        self.stage("README.md", b"# Run `make check`\n\n[Jump](#run-make-check)\n")
+        self.stage("README.md", readme + b"\n# Run `make check`\n\n[Jump](#run-make-check)\n")
         self.check()
 
     def test_hidden_template_heading_is_missing(self):
