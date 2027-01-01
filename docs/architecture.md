@@ -212,7 +212,9 @@ resuming, the client returned one `MethodFailed` with `TimedOut` and released
 both reservations. No new request for that operation reached the workload
 peer or the gateway after expiry. A fresh call reached the peer and returned
 HTTP 200 with application status 404. An earlier request already sent to
-a target may still have taken effect.
+a target may still have taken effect. Expiry is processed before the next
+MQTT step. Another blocking signing attempt in that step can still delay
+delivery of the queued timeout event to the caller.
 
 For orderly stop, stop accepting new work, poll to a chosen drain deadline,
 then close on the owner thread. Measured close after recovery took about

@@ -32,6 +32,11 @@ workload counts, negotiated TLS versions, packet IDs, DUP flags and outcome.
 A selected subset is evidence for those cases alone. The test peer never
 routes messages. See the [verification procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md).
 
+The short workload stall checks print a separate JSON record to stdout.
+To include the two real silent-peer timeouts, run
+`python3 -E -s -B tools/check_stalls.py --timeouts` after building.
+Save that output separately from the protocol record.
+
 ## Use as a Git dependency
 
 Run `make setup-blood setup-native doctor` in a trusted checkout at the exact
