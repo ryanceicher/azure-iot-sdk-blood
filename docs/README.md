@@ -5,6 +5,7 @@ Linux AMD64. The package is exercised against disposable local peers.
 Deployment and cloud delivery are unverified.
 
 - [Run the filter and use the client](client.md)
+- [Install the package and matching native adapter](install.md)
 - [Compare the C# reference and local evidence](compatibility.md)
 - [Understand the backend and ownership decision](architecture.md)
 - [Replay a local failure and recovery](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md)
