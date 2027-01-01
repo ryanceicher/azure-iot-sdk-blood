@@ -15,7 +15,7 @@ test peers and examples are implementation details.
 | Area | Supported configuration and limits |
 | --- | --- |
 | Build | [Blood 0.0.30](../workspace.blood) on Linux AMD64. The official compiler needs x86-64-v3 and glibc 2.27 or newer. Use matching Clang and LLD, for example 18 on Ubuntu 24.04. See [setup](toolchain.md). |
-| Module | One active client per Linux AMD64 process. Target x86-64-v3, [Blood's default](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/perf.md#L33). Match the build's loader, glibc, OpenSSL and UUID libraries. No portable binary is promised. |
+| Module | One active client per Linux AMD64 process. Target x86-64-v3, [Blood's default](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/perf.md#L39). Match the build's loader, glibc, OpenSSL and UUID libraries. No portable binary is promised. |
 | HTTPS | Use [libcurl 7.77 or newer](../CONTRIBUTING.md#trusted-setup) with OpenSSL, Unix sockets and asynchronous DNS. An unsupported resolver can make invocation submission fail. |
 | Identity | IoT Edge 1.6 module with a stable environment, SAS workload identity and access to its Unix socket. Workload API 2018-06-28. No connection strings, device client or standalone provisioning. |
 | Network | MQTT 3.1.1 over TLS/TCP 8883 for the session. Outgoing direct methods use HTTPS through Edge Hub. AMQP, WebSockets, plaintext and automatic transport fallback are outside scope. |
