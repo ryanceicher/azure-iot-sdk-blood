@@ -164,7 +164,7 @@ class Lab:
 
 
 @contextlib.contextmanager
-def laboratory():
+def laboratory(*, socket_dir=None):
     # The LL backend fixes the MQTT port. Bind before launching any child.
     with (
         tempfile.TemporaryDirectory(prefix="blood-edge-", dir="/tmp") as temp,
@@ -177,7 +177,7 @@ def laboratory():
             raise RuntimeError("verification needs a free 127.0.0.1:8883") from exc
         s.listen()
         folder = Path(temp)
-        with UnixServer(str(folder / "edge.sock"), Workload) as server:
+        with UnixServer(str((socket_dir or folder) / "edge.sock"), Workload) as server:
             server.failed = False
             server.trust_requests = 0
             server.digest = DIGEST

@@ -11,6 +11,7 @@ Deployment and cloud delivery are unverified.
 - [Replay a local failure and recovery](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md)
 - [Set up a trusted worktree](../CONTRIBUTING.md#trusted-setup)
 - [Verify the Blood toolchain](toolchain.md)
+- [Build and exercise a module image](container.md)
 - [Check a change](../CONTRIBUTING.md#check-a-change)
 - [Prepare a pull request](../CONTRIBUTING.md#pull-requests)
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
