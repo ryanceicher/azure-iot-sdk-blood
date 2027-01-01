@@ -36,4 +36,5 @@ The initial development target is Linux AMD64.
 | Secrets, generated files and staged policy isolation | [Publication check](tools/publication.py), [regressions](tests/test_publication.py) and [CI](.github/workflows/ci.yml) |
 | Docs, issue forms and PR format | `make docs-check` and [offline evidence parser](tools/pr_gate.py) |
 | Current PR description, reviewed head and linked issue | [PR evidence workflow](.github/workflows/pr-evidence.yml) and [event tests](tests/test_pr_workflow.py) |
+| Compiler, resources, skill and release smoke test | [Toolchain checks](tools/blood_toolchain.py) and `make blood-check` |
 | Scope, credible proof and review independence | [Maintainer judgment](MAINTAINERS.md) |

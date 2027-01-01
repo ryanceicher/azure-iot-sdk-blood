@@ -46,5 +46,24 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           TIP: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          make check
+          make repository-check
           python3 -E -s -B -W error tools/publication.py history --tip "$TIP" --base "$BASE"
+
+  blood:
+    name: Blood Linux AMD64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BLOOD_CC: /usr/lib/llvm-18/bin/clang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ensure Clang and LLD 18 are available
+        run: |
+          if ! test -x "$BLOOD_CC" || ! test -x /usr/lib/llvm-18/bin/ld.lld; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          fi
+      - name: Verify the pinned compiler and run a frozen smoke test
+        run: make setup-blood blood-check

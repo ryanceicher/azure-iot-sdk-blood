@@ -16,12 +16,15 @@ git fetch origin main
 git worktree add --no-track -b docs/setup-example ../blood-iot-setup origin/main
 cd ../blood-iot-setup
 make setup-tools
+make setup-blood
+make doctor
 make install-hooks
 make check
 ```
 
 Review the source before running setup. It downloads hash-pinned developer
-tools into `.venv/tools`. Ordinary checks run offline. Hooks are shared by all
+tools into `.venv/tools`. See the [Blood toolchain guide](docs/toolchain.md) for Clang and LLD requirements.
+Ordinary checks run offline. Hooks are shared by all
 worktrees of this clone and execute code from the active checkout. Use a separate
 disposable clone for untrusted work. Provision each trusted worktree before committing.
 
