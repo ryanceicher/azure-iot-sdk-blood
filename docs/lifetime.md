@@ -11,7 +11,11 @@ python3 -E -s -B -W error tools/check_lifetime.py --long
 ```
 
 The [driver](../tools/check_lifetime.py) builds a temporary archive and
-links the [Blood exercise](../tests/module/lifetime.blood) with ASan.
+links the [Blood exercise](../tests/module/lifetime.blood) with
+`--dev --opt 2 --asan --frozen`. This optimized sanitizer profile avoids
+the release linker's identical code folding, which emits warnings on the
+Ubuntu 24.04 compiler-rt archive. Any build diagnostics still fail this
+check. The separate `make check` gate builds the normal release examples.
 Both C adapter sources use address and undefined behavior instrumentation
 with no recovery. Leak detection runs at process exit. The existing Azure C
 archives and system libraries retain their normal build flags. The
@@ -46,7 +50,7 @@ disposable workload, MQTT and HTTPS peers, and synthetic data.
 ## Evidence
 
 Inspect the new JSON under `dist/lifetime/` even on failure. Keep the
-clean candidate SHA, binary digest, settings, elapsed time, counts and
+clean candidate SHA, binary digest, build flags, elapsed time, counts and
 per-cycle measurements together. A failed run retains completed samples,
 the failure stage and available child status and sanitizer categories.
 Resolve failures privately before sharing evidence. Repeat the exact run

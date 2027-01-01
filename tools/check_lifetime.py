@@ -24,6 +24,10 @@ from method_peer import gateway
 from verify_edge import SOURCE, call, deadline, output, reply, twin_request
 
 ROOT = tool.ROOT
+# Release-mode identical code folding triggers LLD diagnostics for the
+# packaged Ubuntu 24.04 compiler-rt objects. Keep optimization and all
+# sanitizer checks without relaxing the compiler's clean output gate.
+PROFILE = ("--dev", "--opt", "2", "--asan", "--frozen")
 
 
 class LifetimeFailure(ValueError):
@@ -70,7 +74,7 @@ def build(stage):
         }
         app = stage / "stress"
         tool.run(
-            [exe, "build", "exercise.main", "--release", "--asan", "--frozen", "-o", app],
+            [exe, "build", "exercise.main", *PROFILE, "-o", app],
             cwd=ROOT,
             env=env,
         )
@@ -228,6 +232,7 @@ def main():
         samples=[],
         platform=platform.system() + "-" + platform.machine(),
         blood_pin=tool.pin(),
+        blood_flags=PROFILE,
         azure_c_pin=native.REVISION,
         sanitizer_flags=["address", "undefined", "detect_leaks=1"],
         stage="build",
@@ -252,8 +257,10 @@ def main():
     finally:
         record["seconds"] = round(time.monotonic() - clock, 3)
         path.write_text(json.dumps(record, indent=2) + "\n")
+        reason = f" ({record['failure']})" if "failure" in record else ""
         print(
-            f"Lifetime {record['status']} at {record['stage']} after {len(record['samples'])} cycles. See {path.relative_to(ROOT)}"
+            f"Lifetime {record['status']} at {record['stage']}{reason} "
+            f"after {len(record['samples'])} cycles. See {path.relative_to(ROOT)}"
         )
 
 
