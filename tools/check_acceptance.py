@@ -314,6 +314,9 @@ class Laboratory:
     def mount(self, name):
         return ["-v", f"{self.control / name}:/workload:ro,z"]
 
+    def routes(self):
+        return {}
+
     def launch(self):
         key = generate(self.root)
         podman(
@@ -375,7 +378,7 @@ class Laboratory:
             HUB,
             HUB,
             ["--ip", GATEWAY, "-v", f"{self.root / 'hub'}:/fixture:ro,z"],
-            gateway_env(key),
+            {**gateway_env(key), **self.routes()},
         )
         self.version(HUB)
         (self.control / "started").touch()
@@ -435,7 +438,7 @@ def validate(outcome, previous):
     return sessions
 
 
-def execute(report, interrupt):
+def execute(report, interrupt, lab_type=Laboratory):
     report["stage"] = "preflight"
     require(platform.system() == "Linux" and platform.machine() == "x86_64", "wrong host")
     require(not run("git", "status", "--porcelain", "--untracked-files=all"), "dirty checkout")
@@ -458,7 +461,7 @@ def execute(report, interrupt):
     }
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        lab = Laboratory(root, report)
+        lab = lab_type(root, report)
         require(not lab.owned() and not lab.owned(network=True), "lab collision")
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lab.cancel)

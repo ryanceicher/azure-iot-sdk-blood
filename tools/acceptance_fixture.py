@@ -21,7 +21,7 @@ FIXTURE = Path("/fixture")
 CONTROL = Path("/control")
 VERSION = "1.6.8"
 DEVICES = ("board", "leaf")
-MODULES = ("$edgeAgent", "$edgeHub", "probe", "relay", "caller")
+MODULES = ("$edgeAgent", "$edgeHub", "probe", "relay", "caller", "source", "filter", "sink")
 AGENT, HUB = "edgeAgent", "edgeHub"
 SCOPE = "ms-azure-iot-edge://fixture.test/devices/board-000"
 LOOKUP = "/devices/board/modules/$edgeHub/devicesAndModulesInTargetDeviceScope"
@@ -284,7 +284,7 @@ def main():
     identity = ThreadingHTTPServer(("0.0.0.0", 443), Scope)
     identity.socket = tls.wrap_socket(identity.socket, server_side=True)
     start(identity)
-    for module in ("$edgeAgent", "relay", "probe"):
+    for module in ("$edgeAgent", "relay", "probe", "filter"):
         directory = CONTROL / module.lstrip("$")
         directory.mkdir()
         directory.chmod(0o755)

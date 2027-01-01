@@ -1,0 +1,82 @@
+namespace exercise
+
+// Read only through a local direct method, independently of the output route.
+@derive(std.Json)
+priv struct RouteLedger {
+    accepted: Vec<u64> = [],
+    withheld: Vec<u64> = [],
+    queued: Vec<u64> = [],
+    acknowledged: Vec<u64> = [],
+    reopened: bool = false,
+}
+
+priv fn route_session(mut c: azure_iot.ModuleClient, mut ledger: RouteLedger) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    // IDs restart from 1 on each handle. Map them to the synthetic input IDs.
+    let operations: Vec<u64> = []
+    let terminal: Vec<u64> = []
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected | .Disconnected { .. } => {},
+            .Input { name, source_device, source_module, message } => {
+                assert name == "input1" && source_device == "board" && source_module == "source"
+                let parsed: Option<u64> = try std.num.parse_u64(message.message_id)
+                let .Some(key) = parsed else { return false }
+                assert key != 4 || ledger.reopened
+                ledger.accepted.push(key)
+                if key == 3 {
+                    // Deliberately lose the input after acceptance, before submitting a send.
+                    ledger.withheld.push(key)
+                    continue
+                }
+                let id = if key == 1 || key == 7 { c.send(message)? }
+                    else { c.send_to_output("output1", message)? }
+                operations.push(key)
+                assert id.number() == operations.len()
+                ledger.queued.push(key)
+            },
+            .Delivery { id, outcome } => {
+                assert outcome == .Acknowledged && !terminal.contains(id.number())
+                terminal.push(id.number())
+                ledger.acknowledged.push(operations[id.number() - 1])
+            },
+            .Method { request } => {
+                if request.name == "ledger" { c.respond(request, 200, std.json.encode(ledger))? }
+                else { c.respond(request, 404)? }
+            },
+            .Overflow => {
+                assert !ledger.reopened && c.pending() == 0 && c.pending_bytes() == 0
+                let .Err(error) = try c.poll() else { return false }
+                return error == .ReopenRequired && terminal.len() == operations.len()
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn routing() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let ledger = RouteLedger {}
+    loop {
+        let c = azure_iot.from_environment(azure_iot.Options {
+            receive_inputs: true, receive_methods: true,
+            max_incoming_bytes: if ledger.reopened { 16384 } else { 512 },
+        })?
+        let overflow = route_session(mut c, mut ledger) catch {
+            e => {
+                azure_iot.close_quiet(move c)
+                fail e
+            },
+        }
+        let report = azure_iot.close(move c)
+        if !overflow || report.error.is_some() || !report.unread.is_empty() ||
+           !report.unconfirmed.is_empty() { return false }
+        ledger.reopened = true
+    }
+    false
+}
