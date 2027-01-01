@@ -456,6 +456,9 @@ def invoke(lab, app):
         lab.run(app, "invoke", str(server.server_port)) as child,
         lab.accept() as peer,
     ):
+        # Accept escaped quotes, braces inside strings and trailing whitespace.
+        lab.workload.extra_fields = {"ignored": {"nested": ['"quoted" } {']}}
+        lab.workload.sign_tail = lab.workload.trust_tail = b" \r\n\t"
         method_session(peer)
         call(peer, "ping", 41, b'{"while":"waiting"}')
         peer.ack(output(peer, b"*", {}))
@@ -499,6 +502,12 @@ def invoke_refused(lab, app, fault):
     ):
         if fault == "sign":
             lab.workload.sign_status = 500
+        elif fault == "trust-json":
+            lab.workload.trust_tail = b'\n{"extra":1}'
+        elif fault == "sign-json":
+            lab.workload.sign_tail = b" trailing junk"
+        elif fault == "pem":
+            lab.workload.certificate = "invalid trust material"
         elif fault == "digest":
             lab.workload.digest = "malformed"
         elif fault == "bundle":
@@ -507,6 +516,8 @@ def invoke_refused(lab, app, fault):
             lab.workload.certificate = server.pem
         method_session(peer)
         finish(child)
+        if fault in ("bundle", "trust-json", "pem"):
+            require(lab.workload.sign_requests == 1, "signed despite invalid workload trust")
         require(server.attempts == int(tls), "unexpected HTTPS attempts")
         require(not server.requests, "sent request across failed trust or signing")
 
@@ -544,6 +555,9 @@ SCENARIOS = {
     "invoke-trust": (lambda lab, app: invoke_refused(lab, app, "trust"), "exercise"),
     "invoke-hostname": (lambda lab, app: invoke_refused(lab, app, "hostname"), "exercise"),
     "invoke-sign": (lambda lab, app: invoke_refused(lab, app, "sign"), "exercise"),
+    "invoke-pem": (lambda lab, app: invoke_refused(lab, app, "pem"), "exercise"),
+    "invoke-trust-json": (lambda lab, app: invoke_refused(lab, app, "trust-json"), "exercise"),
+    "invoke-sign-json": (lambda lab, app: invoke_refused(lab, app, "sign-json"), "exercise"),
     "invoke-digest": (lambda lab, app: invoke_refused(lab, app, "digest"), "exercise"),
     "invoke-bundle": (lambda lab, app: invoke_refused(lab, app, "bundle"), "exercise"),
     "invoke-close": (invoke_close, "exercise"),

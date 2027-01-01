@@ -4,7 +4,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "invoke.h"
 #include <curl/curl.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <parson.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,8 +126,51 @@ static int header(Call *call, const char *text) {
     return 1;
 }
 
+// Parson validates one value and ignores any suffix. Find the end of the
+// outer object, respecting quoted braces and escapes, and reject extra data.
+// Leave the actual JSON grammar and field decoding to Parson.
+static int single_object(const char *text) {
+    const char *space = " \t\r\n";
+    text += strspn(text, space);
+    if (*text != '{')
+        return 0;
+    size_t depth = 1;
+    int quoted = 0;
+    while (*++text) {
+        if (quoted && *text == '\\') {
+            if (!*++text)
+                return 0;
+        } else if (*text == '"') {
+            quoted = !quoted;
+        } else if (!quoted && *text == '{') {
+            ++depth;
+        } else if (!quoted && *text == '}' && --depth == 0) {
+            ++text;
+            return text[strspn(text, space)] == 0;
+        }
+    }
+    return 0;
+}
+
+// Fail before requesting a signature or opening a gateway connection when
+// the workload supplied no readable certificate. libcurl verifies the chain.
+static int has_certificate(const char *bundle) {
+    BIO *input = BIO_new_mem_buf(bundle, -1);
+    if (!input)
+        return 0;
+    X509 *first = PEM_read_bio_X509(input, NULL, NULL, NULL);
+    BIO_free(input);
+    if (!first) {
+        ERR_clear_error();
+        return 0;
+    }
+    X509_free(first);
+    return 1;
+}
+
 static char *workload_field(Call *call, const char *field) {
-    if (!call->used || memchr(call->buffer, 0, call->used))
+    if (!call->used || memchr(call->buffer, 0, call->used) ||
+        !single_object((const char *)call->buffer))
         return NULL;
     JSON_Value *doc = json_parse_string((const char *)call->buffer);
     JSON_Object *obj = json_value_get_object(doc);
@@ -141,7 +186,7 @@ static int sign_request(Call *call) {
     call->certificate = workload_field(call, "certificate");
     call->resource = curl_easy_escape(call->easy, call->owner->scope, 0);
     time_t now = time(NULL);
-    if (!call->certificate || !call->resource || now < 0)
+    if (!call->certificate || !has_certificate(call->certificate) || !call->resource || now < 0)
         return 0;
     call->expiry = (long long)now + 3600;
     char input[640], json[1024];
@@ -274,6 +319,8 @@ static int advance(Call *call, CURLcode result) {
             return INVOKE_WORKLOAD;
         return begin(call, call->stage == TRUST ? SIGN : POST);
     }
+    if (result == CURLE_SSL_CACERT_BADFILE)
+        return INVOKE_WORKLOAD;
     // An HTTP rejection stands on its own, even if the optional error body
     // exceeds our response budget. Never expose that body to the caller.
     if (status >= 300 && status <= 599)

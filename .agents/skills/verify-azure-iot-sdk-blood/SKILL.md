@@ -40,7 +40,8 @@ Replies use QoS 0.
 Use `--case invoke --case invoke-failures --case invoke-close --case invoke-paused`
 to exercise concurrent HTTPS calls, MQTT progress, failures and deadlines.
 Add `--case invoke-trust --case invoke-hostname --case invoke-bundle --case invoke-sign --case invoke-digest`
-for certificate and workload failures. The [gateway peer](../../../tools/method_peer.py)
+for certificate and workload failures. Use `--case invoke-pem --case invoke-trust-json --case invoke-sign-json`
+to check malformed local responses before any gateway connection. The [gateway peer](../../../tools/method_peer.py)
 uses a temporary loopback port. Check the HTTPS counts and TLS versions in
 the record. Negative trust tests must observe no HTTP request.
 

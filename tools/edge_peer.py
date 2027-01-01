@@ -60,7 +60,8 @@ class Workload(http.server.BaseHTTPRequestHandler):
         self.reply({"digest": self.server.digest}, status)
 
     def reply(self, obj, status):
-        data = json.dumps(obj).encode()
+        tail = self.server.sign_tail if "digest" in obj else self.server.trust_tail
+        data = json.dumps({**obj, **self.server.extra_fields}).encode() + tail
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -180,6 +181,8 @@ def laboratory():
             server.failed = False
             server.trust_requests = 0
             server.digest = DIGEST
+            server.sign_tail = server.trust_tail = b""
+            server.extra_fields = {}
             server.sign_requests = 0
             server.fail_first_signs = 0
             server.trust_status = server.sign_status = 200

@@ -123,7 +123,8 @@ and [asynchronous DNS](https://curl.se/libcurl/c/CURLOPT_NOSIGNAL.html).
 An unsupported resolver fails submission with `NativeFailure`.
 
 1. Snapshot the validated environment at open. Fetch the trust bundle over
-   the workload Unix socket for each call.
+   the workload Unix socket for each call. Require a single complete JSON
+   object at each workload step and a readable PEM certificate before signing.
 2. Ask the workload to sign the URL-encoded module resource and expiry.
    Only the module identity and a short-lived signature enter the request.
    No signing key enters Blood.

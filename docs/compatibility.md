@@ -79,7 +79,7 @@ that all C# overloads or exceptions are interchangeable.
 | output-batch | SendEventBatchAsync | 703, 716 | Named batch. MQTT sends sequentially and can stop partway. | No aggregate result or atomic publish support. | unverified | - |
 | input | SetInputMessageHandlerAsync | 729, 743 | Replace a handler for one input. Its response affects settlement. | `receive_inputs` enables all inputs. Match the name after bounded admission. Overflow stops further work. | simulated | forward, overflow |
 | fallback | SetMessageHandlerAsync | 758, 772 | Register a fallback handler. Unmatched deliveries depend on registration. | Dispatch unrecognized names in the same event loop. No handler registry. | simulated | multiple |
-| device-method | InvokeMethodAsync | 783, 796 | Request a device method. Connection or response may time out. | Invoke a device through Edge Hub with target waits and a local deadline. Close cancels pending calls. | simulated | invoke, invoke-failures, invoke-trust, invoke-hostname, invoke-sign, invoke-digest, invoke-bundle, invoke-paused, invoke-close |
+| device-method | InvokeMethodAsync | 783, 796 | Request a device method. Connection or response may time out. | Invoke a device through Edge Hub with target waits and a local deadline. Close cancels pending calls. | simulated | invoke, invoke-failures, invoke-trust, invoke-hostname, invoke-sign, invoke-pem, invoke-trust-json, invoke-sign-json, invoke-digest, invoke-bundle, invoke-paused, invoke-close |
 | module-method | InvokeMethodAsync | 809, 823 | Request a method on a device and module. Target can be unavailable. | Invoke a module by device and module ID while MQTT and another invocation progress. | simulated | invoke |
 
 ## Meaning of delivery
