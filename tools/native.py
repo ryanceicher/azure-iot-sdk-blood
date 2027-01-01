@@ -1,6 +1,7 @@
 """Build the pinned C SDK in a private prefix and link the local adapter."""
 
 import argparse
+import configparser
 import fcntl
 import os
 import platform
@@ -8,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from hashlib import sha256
+from json import loads
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +34,71 @@ LIBRARIES = (
     "macro_utils_c",
 )
 
+BUILD_OPTIONS = (
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_INSTALL_LIBDIR=lib",
+    "-Duse_edge_modules=ON",
+    "-Duse_mqtt=ON",
+    "-Duse_openssl=ON",
+    "-Duse_amqp=OFF",
+    "-Duse_prov_client=OFF",
+    "-Dbuild_service_client=OFF",
+    "-Dbuild_provisioning_service_client=OFF",
+    "-Dskip_samples=ON",
+    "-Dno_logging=ON",
+    "-Ddont_use_uploadtoblob=ON",
+    "-DHAS_OPENSSL3=OFF",
+)
+CATALOG = ROOT / "tools/native-pins.json"
+
+
+def pins():
+    catalog = loads(CATALOG.read_bytes())
+    sources = catalog["sources"]
+    if sources["."]["revision"] != REVISION or sources["."]["origin"] != ORIGIN:
+        raise ValueError("update native-pins.json for the selected Azure C SDK")
+    if sorted(name for item in sources.values() for name in item["archives"]) != sorted(LIBRARIES):
+        raise ValueError("every native library needs exactly one source")
+    return catalog
+
+
+def notices(directory):
+    catalog = pins()
+    expected = {"thirdpartynotice.txt": catalog["third_party_notice_sha256"]}
+    for name, item in catalog["sources"].items():
+        digest = item["license_sha256"]
+        if digest is not None:
+            expected[str(Path(name) / "LICENSE")] = digest
+        elif item["archives"]:
+            raise ValueError("missing license for a selected archive")
+    for name, digest in expected.items():
+        path = directory / name
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or sha256(path.read_bytes()).hexdigest() != digest
+        ):
+            raise ValueError(f"missing or stale SDK notice {name}. Rebuild the native prefix")
+    return expected
+
+
+def verify_sources(source):
+    links = {}
+    listing = subprocess.check_output(["git", "ls-tree", "-r", "HEAD"], cwd=source, text=True)
+    for line in listing.splitlines():
+        if line.startswith("160000 "):
+            metadata, path = line.split("\t")
+            links[path] = metadata.split()[2]
+    expected = {k: v["revision"] for k, v in pins()["sources"].items() if k != "."}
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(source / ".gitmodules")
+    origins = {item["path"]: item["url"] for item in (config[k] for k in config.sections())}
+    if links != expected or origins != {
+        k: v["origin"] for k, v in pins()["sources"].items() if k != "."
+    }:
+        raise ValueError("update native-pins.json for the current gitlinks and origins")
+
 
 def run(*args, cwd=ROOT, **kwargs):
     subprocess.run(args, cwd=cwd, check=True, **kwargs)
@@ -40,6 +108,7 @@ def verify():
     stamp = SDK / "revision"
     if not stamp.is_file() or stamp.read_text() != STAMP:
         raise ValueError("run make setup-native with the matching SDK revision")
+    notices(SDK / "licenses")
     for name in LIBRARIES:
         if not (SDK / "lib" / f"lib{name}.a").is_file():
             raise ValueError(f"missing {name} archive in {SDK}. Move the incomplete prefix aside")
@@ -56,6 +125,7 @@ def setup():
         run("git", "init", "-q", "-b", "sdk-source", source)
         run("git", "fetch", "-q", "--no-tags", "--depth=1", ORIGIN, REVISION, cwd=source)
         run("git", "checkout", "-q", "--detach", REVISION, cwd=source)
+        verify_sources(source)
         # Only the pinned top-level gitlinks. The build does not need nested test repos.
         run("git", "submodule", "update", "-q", "--init", "--depth=1", "--jobs=4", cwd=source)
         status = subprocess.check_output(["git", "submodule", "status"], cwd=source)
@@ -70,31 +140,14 @@ def setup():
             source,
             "-B",
             build,
-            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
-            "-DCMAKE_BUILD_TYPE=Release",
             f"-DCMAKE_INSTALL_PREFIX={stage}",
-            "-DCMAKE_INSTALL_LIBDIR=lib",
-            "-Duse_edge_modules=ON",
-            "-Duse_mqtt=ON",
-            "-Duse_openssl=ON",
-            "-Duse_amqp=OFF",
-            "-Duse_prov_client=OFF",
-            "-Dbuild_service_client=OFF",
-            "-Dbuild_provisioning_service_client=OFF",
-            "-Dskip_samples=ON",
-            "-Dno_logging=ON",
-            "-Ddont_use_uploadtoblob=ON",
-            "-DHAS_OPENSSL3=OFF",
+            *BUILD_OPTIONS,
         )
         run("cmake", "--build", build, "--target", "install", "--parallel", "4")
         # Retain licenses beside the local installation, never the checkout or credentials.
-        for path in [
-            source / "LICENSE",
-            *source.glob("*/LICENSE"),
-            *source.glob("deps/*/LICENSE"),
-            *source.glob("provisioning_client/deps/*/LICENSE"),
-        ]:
-            target = stage / "licenses" / path.relative_to(source)
+        for name in notices(source):
+            path = source / name
+            target = stage / "licenses" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         (stage / "revision").write_text(STAMP)

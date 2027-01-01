@@ -15,4 +15,5 @@ Deployment and cloud delivery are unverified.
 - [Prepare a pull request](../CONTRIBUTING.md#pull-requests)
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
 - [Understand merge review](../MAINTAINERS.md#merge-review)
+- [Inventory dependencies and stage notices](dependencies.md)
 - [Read the project license](../LICENSE)
