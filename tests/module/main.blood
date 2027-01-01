@@ -294,6 +294,7 @@ priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
     if mode == "offline" { return offline()? }
     if mode == "methods" { return methods()? }
+    if mode.starts_with("twin-") { return twin_recovery(mode)? }
     let recovery = mode == "method-timeout" || mode == "timeout-resumed" ||
                    mode == "timeout-interrupted"
     let opts = azure_iot.Options {

@@ -353,6 +353,81 @@ def twin_request(peer, prefix, status, payload, expected=b""):
     peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, payload)
 
 
+def pending_twin(peer, expected):
+    topic, data, mid = peer.publication()
+    path, rid = topic.split("?$rid=")
+    require(
+        path in expected and data == expected[path] and rid.isdecimal(), "wrong pending request"
+    )
+    require(TWIN_RES + "#" in peer.subscriptions, "response filter missing")
+    if mid:
+        peer.ack(mid)
+    return path, rid
+
+
+def twin_reply(peer, rid, status, body):
+    peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, body)
+
+
+def recovered_twin(peer, old):
+    _, rid = pending_twin(peer, {GET: b""})
+    require(rid not in old, "reused twin request identifier")
+    # A late response for an already completed operation must neither release
+    # this reservation nor advance the desired version to 99.
+    for stale in old:
+        twin_reply(peer, stale, 200, b'{"desired":{"$version":99}}')
+    twin_reply(peer, rid, 200, b'{"desired":{"$version":11}}')
+    peer.publish(DESIRED + "?$version=12", b'{"$version":12}')
+    twin_request(peer, REPORT, 204, b"", b'{"ok":true}')
+
+
+def interrupted_twin(lab, app, mode):
+    read = "-get-" in mode
+    resumed = mode.endswith("-resumed")
+    with lab.run(app, mode) as child:
+        with lab.accept() as first:
+            first.connack()
+            twin_request(first, GET, 200, b'{"desired":{"$version":10}}')
+            _, old = pending_twin(first, {GET: b""} if read else {REPORT: b"{}"})
+        if mode.endswith("-close"):
+            finish(child)
+            return
+        with lab.accept(timeout=12) as peer:
+            if resumed:
+                peer.subscriptions.update(first.subscriptions)
+            peer.connack(resumed=resumed)
+            _, automatic = pending_twin(peer, {GET: b""})
+            require(old != automatic and DESIRED + "#" in peer.subscriptions, "bad reconnect")
+            peer.publish(DESIRED + "?$version=11", b'{"$version":11}')
+            twin_reply(peer, automatic, 200, b'{"desired":{"$version":10}}')
+            if read:
+                if resumed:
+                    twin_reply(peer, old, 200, b'{"desired":{"$version":9}}')
+                else:
+                    twin_reply(peer, old, 500, b"{}")
+            else:
+                twin_reply(peer, old, 204 if resumed else 400, b"")
+            recovered_twin(peer, [old, automatic])
+            finish(child)
+
+
+def twin_deadlines(lab, app):
+    with lab.run(app, "twin-deadlines") as child, lab.accept() as peer:
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":10}}')
+        requests = {}
+        expected = {GET: b"", REPORT: b"{}"}
+        for _ in range(2):
+            path, rid = pending_twin(peer, expected)
+            require(path not in requests and rid not in requests.values(), "duplicate request")
+            requests[path] = rid
+        # Handle keepalives, but withhold both responses. The owner checks
+        # its ledger at each deadline before it submits any recovery work.
+        peer.sock.settimeout(325)
+        recovered_twin(peer, requests.values())
+        finish(child)
+
+
 def on_demand(lab, app):
     with lab.run(app, "on-demand") as child, lab.accept() as peer:
         peer.connack()
@@ -800,6 +875,17 @@ SCENARIOS = {
     "no-retry": (no_retry, "exercise"),
     "lost-ack": (lambda lab, app: route(lab, app, lost=True), "exercise"),
     "overflow": (overflow, "exercise"),
+    **{
+        mode: (lambda lab, app, mode=mode: interrupted_twin(lab, app, mode), "exercise")
+        for mode in (
+            "twin-get-fresh",
+            "twin-get-resumed",
+            "twin-get-close",
+            "twin-report-fresh",
+            "twin-report-resumed",
+            "twin-report-close",
+        )
+    },
     "multiple": (multi, "exercise"),
     "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
@@ -811,6 +897,9 @@ SCENARIOS = {
     "timeout": (send_timeout, "exercise"),
     "forward": (route, "filter"),
 }
+
+
+SLOW = {"twin-deadlines": (twin_deadlines, "exercise")}
 
 
 def deadline(signum, frame):
@@ -864,10 +953,11 @@ def verify(binaries, scenarios):
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         for name in scenarios:
-            test, program = SCENARIOS[name]
+            test, program = (SCENARIOS | SLOW)[name]
             app = binaries[program]
             timeout = {
                 "restart": 100,
+                "twin-deadlines": 340,
                 "timeout": 155,
                 "method-timeout": 155,
                 "timeout-resumed": 155,
@@ -915,7 +1005,7 @@ if __name__ == "__main__":
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
     parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
-    parser.add_argument("--case", action="append", choices=SCENARIOS)
+    parser.add_argument("--case", action="append", choices=SCENARIOS | SLOW)
     args = parser.parse_args()
     verify(
         {
