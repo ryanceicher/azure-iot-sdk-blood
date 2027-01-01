@@ -351,6 +351,15 @@ pub fn main() -> u8 {
             let parsed: Option<u64> = try std.num.parse_u64(args[1])
             let .Some(port) = parsed else { return 64 }
             if port == 0 || port > 65535 { return 64 }
+            if args[0].starts_with("delay-") {
+                let measured = measure_workload(args[0], port.to_u32()) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("$e")
+                        return 1
+                    },
+                }
+                return if measured { 0 } else { 2 }
+            }
             let ok = exercise_calls(args[0], port.to_u32()) catch {
                 e => {
                     std.sys.Stdio.eprintln("$e")

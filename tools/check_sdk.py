@@ -197,6 +197,12 @@ def main():
         )
         count = compatibility.validate(compatibility.DOCUMENT.read_text(), results)
         print(f"Validated {count} compatibility scenarios against this run")
+        subprocess.run(
+            [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_stalls.py"],
+            cwd=ROOT,
+            check=True,
+            timeout=105,
+        )
 
 
 if __name__ == "__main__":

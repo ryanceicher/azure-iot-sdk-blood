@@ -179,3 +179,47 @@ The timeout case withholds PUBACK across the resend and observes both
 continue polling for a late result or close with uncertainty. A caller
 deadline cannot interrupt an in-progress native call. Use a separate process
 if a hard external deadline is essential.
+
+## Workload stalls and process supervision
+
+Use a supervised process if stop latency matters. One thread owns the client.
+Neither the example's 15 s loop deadline nor another task on that thread
+can interrupt a synchronous native call. A second thread must never close
+or free a client while the owner is busy. The backend checks elapsed wall
+time between work steps. A blocked step or a wall clock adjustment can delay
+that check indefinitely. Treat the following as measurements, never upper
+bounds for a deployment.
+
+Run `make sdk-build` and then
+`python3 -E -s -B tools/check_stalls.py --timeouts` on Linux AMD64 with
+loopback port 8883 free. This uses disposable processes, a Unix socket
+and synthetic MQTT and HTTPS peers. Short cases run in `make sdk-check`.
+The two optional silent peers add about two minutes. Each short case has
+a 20 s watchdog, each silent timeout case has 82 s. The JSON reports
+monotonic elapsed times in milliseconds, outcomes and request counts.
+
+| Withheld response | Observed on Linux AMD64 with the pinned backend |
+| --- | --- |
+| Trust bundle delayed 1.4 s | Construction took 1.40 s. The longest poll took 3 ms. Input and output then succeeded. |
+| Signing delayed 1.4 s and three HTTP 500s | One poll took 1.40 s. The shortest interval between sign starts was 103 ms. Attempt four connected and forwarded. |
+| Silent trust peer | Construction failed with `WorkloadUnavailable` after 60.92 s without signing. A new process retrieved trust and forwarded. |
+| Silent signer | One poll took 60.53 s. Signing retried and the same client forwarded. |
+| Stop during either silent request | The default SIGTERM action stopped the test process in about 1 ms. The peer observed EOF and a replacement process forwarded. |
+
+A one-second outbound method expired during a 1.4 s MQTT signing step.
+The first poll could already start the method's own trust request. On
+resuming, the client returned one `MethodFailed` with `TimedOut` and released
+both reservations. No new request for that operation reached the workload
+peer or the gateway after expiry. A fresh call reached the peer and returned
+HTTP 200 with application status 404. An earlier request already sent to
+a target may still have taken effect.
+
+For orderly stop, stop accepting new work, poll to a chosen drain deadline,
+then close on the owner thread. Measured close after recovery took about
+50 ms. Set a separate supervisor deadline for the **whole** interval,
+including construction and close. If the owner stops responding, terminate
+the isolated process, escalate to SIGKILL after a bounded grace period if
+needed, and wait for exit before starting a new instance with backoff.
+Forced termination skips cleanup. Record outstanding work outside the
+process, reconcile uncertain effects before retrying and use idempotent
+operations. There is no in-process hard stop guarantee.

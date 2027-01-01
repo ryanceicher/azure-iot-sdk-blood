@@ -105,7 +105,9 @@ workload requests. The adapter never sleeps to enforce this interval.
 The example waits 5 ms after an idle step and
 checks a 15 s caller deadline between steps. Workload calls may block inside
 construction or a poll for about a minute each. A failed sign can be retried
-without a connection event. See [timing](architecture.md#timing-and-recovery).
+without a connection event. See [timing](architecture.md#timing-and-recovery)
+and [workload stalls and process supervision](architecture.md#workload-stalls-and-process-supervision)
+for measured delays and recovery when the owner cannot run.
 
 On `Connected` the MQTT handshake succeeded. Subscription readiness is
 separate. On `Disconnected { reason }` the transport may reconnect as polling
