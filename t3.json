@@ -4,7 +4,7 @@
   "scripts": [
     {
       "name": "Setup Worktree",
-      "command": "if branch=$(git symbolic-ref -q --short HEAD) && test \"$branch\" != main && base=$(git rev-parse --verify refs/remotes/origin/main) && test \"$(git rev-parse HEAD)\" = \"$base\" && dirty=$(git status --porcelain --untracked-files=all) && test -z \"$dirty\"; then exec make setup-worktree; fi; echo 'Skipped automatic setup. Review the checkout and run make setup-worktree if trusted.' >&2; exit 1",
+      "command": "if branch=$(git symbolic-ref -q HEAD) && test \"$branch\" != refs/heads/main && base=$(git rev-parse --verify refs/remotes/origin/main) && test \"$(git rev-parse HEAD)\" = \"$base\" && dirty=$(git status --porcelain --untracked-files=all --ignored=matching) && test -z \"$dirty\"; then exec make -f Makefile setup-worktree; fi; echo 'Skipped automatic setup. Review the checkout and run make setup-worktree if trusted.' >&2; exit 1",
       "icon": "configure",
       "runOnWorktreeCreate": true,
       "async": false

@@ -44,8 +44,9 @@ at the local `origin/main` revision. It calls `make setup-worktree`, which insta
 the pinned tools, verifies Blood, copies the official skill, installs the shared
 hooks and runs the doctor. Initial setup requires network access.
 
-Automatic setup stops on a changed, detached, dirty or default branch, or when
-the remote base is unavailable. Inspect the revision and any local changes
+Automatic setup is for a fresh checkout. It stops on a detached head, on
+`main`, when the base is missing or different, or when it finds local changes
+or extra files, including ignored files. Inspect the revision and local files
 before running `make setup-worktree` manually. For untrusted changes, use a
 separate disposable clone without automatic setup. The branch check assumes
 you trust the remote and the tracked configuration.

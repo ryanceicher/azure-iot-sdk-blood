@@ -60,3 +60,13 @@ class WorktreeTests(GitFixture):
         self.git("switch", "-qc", "another")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.run_setup(allowed=False)
+
+    def test_ambiguous_short_branch_name_still_blocks_main(self):
+        self.git("tag", "main")
+        self.git("branch", "-m", "main")
+        self.run_setup(allowed=False)
+
+    def test_ignored_file_cannot_replace_the_tracked_setup(self):
+        (self.root / ".git/info/exclude").write_text("GNUmakefile\n")
+        (self.root / "GNUmakefile").write_text("setup-worktree:\n\t@echo unexpected > invoked\n")
+        self.run_setup(allowed=False)
