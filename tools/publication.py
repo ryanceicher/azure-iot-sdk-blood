@@ -66,7 +66,21 @@ def write_text_input(path, data):
     path.write_bytes(b"Source text\n" + data)
 
 
-def snapshot(directory, revision, seen):
+def policy_inputs(directory, paths):
+    # Local checks read both inputs from the same index as the files being
+    # scanned. Incoming history uses the separate, trusted policy checkout.
+    if paths is None:
+        return ROOT
+    target = directory / "policy"
+    (target / "tools").mkdir(parents=True)
+    for name in (".gitignore", "tools/gitleaks.toml"):
+        if name.encode() not in paths:
+            raise ValueError(f"stage {name} before checking for publication")
+        (target / name).write_bytes(git("cat-file", "blob", ":" + name))
+    return target
+
+
+def snapshot(directory, revision, seen, paths, policy):
     """Read blobs, never paths from an untrusted tree. Deduplicate across commits."""
     location = revision or "index"
     env = os.environ.copy()
@@ -75,20 +89,11 @@ def snapshot(directory, revision, seen):
         git("read-tree", revision, env=env)
         message = git("show", "-s", "--format=%B", revision, "--")
         write_text_input(directory / "scan" / f"{revision}.message.txt", message)
-    paths = None if revision else staged_paths()
-    # Check history against the policy checkout, even if a commit removes its
-    # ignore rules. For local index checks use only the staged rules.
-    rules = ROOT / ".gitignore"
-    if paths is not None:
-        if b".gitignore" not in paths:
-            raise ValueError("stage a valid root .gitignore")
-        rules = directory / "rules"
-        rules.write_bytes(git("cat-file", "blob", ":.gitignore"))
     ignored = git(
         f"--work-tree={directory / 'empty'}",
         "ls-files",
         "-zci",
-        f"--exclude-from={rules}",
+        f"--exclude-from={policy / '.gitignore'}",
         env=env,
     ).split(b"\0")[:-1]
     if any(paths is None or path in paths for path in ignored):
@@ -112,16 +117,18 @@ def scan(revisions):
         directory = Path(temp)
         (directory / "empty").mkdir()
         (directory / "scan").mkdir()
+        paths = staged_paths() if revisions == [None] else None
+        policy = policy_inputs(directory, paths)
         seen = {}
         for revision in revisions:
-            snapshot(directory, revision, seen)
+            snapshot(directory, revision, seen, paths, policy)
         # Use opaque names, no contributor-controlled ignores, and no raw scanner output.
         result = subprocess.run(
             [
                 BINARY,
                 "dir",
                 "--config",
-                ROOT / "tools/gitleaks.toml",
+                policy / "tools/gitleaks.toml",
                 "--ignore-gitleaks-allow",
                 "--no-banner",
                 "--no-color",

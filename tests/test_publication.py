@@ -14,6 +14,10 @@ TOKEN = b"SharedAccessSignature " + b"sr=example.invalid&sig=" + MARKER + b"&se=
 
 
 class PublicationTests(GitFixture):
+    def setUp(self):
+        super().setUp()
+        self.stage("tools/gitleaks.toml", SCRIPT.with_name("gitleaks.toml").read_bytes())
+
     def scan(self, *args, problem=None, script=SCRIPT):
         result = subprocess.run(
             [sys.executable, "-E", "-s", "-B", "-W", "error", script, *args],
@@ -62,7 +66,7 @@ class PublicationTests(GitFixture):
         self.scan("history", "--tip", tip, problem=f"commit message {tip}")
 
     def test_earlier_readme_needs_no_later_ignore_file(self):
-        self.git("rm", "-qf", ".gitignore")
+        self.git("rm", "-qf", ".gitignore", "tools/gitleaks.toml")
         self.stage("README.md", b"Project\n")
         self.scan("history", "--tip", self.commit())
 
@@ -146,3 +150,19 @@ class PublicationTests(GitFixture):
             with self.subTest(header=header, source="file"):
                 self.stage("sample.txt", text)
                 self.scan("index", problem="possible secret in blob")
+
+    def test_only_staged_scanner_rules_count_locally(self):
+        rules = self.root / "tools/gitleaks.toml"
+        original = rules.read_bytes()
+        extra = (
+            b'\n[[rules]]\nid = "fixture"\ndescription = "fixture"\nregex = "fixture-value-123"\n'
+        )
+        self.stage("tools/gitleaks.toml", original + extra)
+        self.stage("data.md", b"fixture-value-123\n")
+        rules.write_bytes(original)
+        self.scan("index", problem="possible secret")
+        self.git("add", "tools/gitleaks.toml")
+        rules.write_bytes(original + extra)
+        self.scan("index")
+        self.git("rm", "-qf", "tools/gitleaks.toml")
+        self.scan("index", problem="stage tools/gitleaks.toml")
