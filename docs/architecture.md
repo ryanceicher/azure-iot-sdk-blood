@@ -1,0 +1,127 @@
+# Decision 1 · A polled Blood client over the C low-level SDK
+
+Accepted for the first Linux AMD64 implementation. The public contract is
+[the Blood module API](client.md). [Compatibility](compatibility.md)
+records where it differs from other clients. This SDK runs in a module.
+The Edge runtime still owns identity, routing, persistence and deployment.
+
+## Why this backend
+
+The acceptance test is a separately fetched Blood package and an application
+with no C code. It must send a named, binary output from a named input,
+retain properties and expose what happens during disconnect, saturation
+and shutdown. All candidates face the same local workloads and count, byte
+and time limits. Only the low-level C adapter has passed that full test in
+this repository. Other options here are design comparisons.
+
+| Candidate | Benefit | Cost or missing proof |
+| --- | --- | --- |
+| Azure C SDK low-level (LL) adapter | Existing module identity, signing, subscription, twin and MQTT implementation. One caller drives work. | Native build, blocking workload requests, immediate input settlement and restricted transports. |
+| Blood session over existing MQTT and TLS libraries | Control of deadlines, settlement, token renewal and recovery. | Own workload protocol, topic codecs, SAS scope, reconnection and twin sequencing. Needs equivalent failure tests. |
+| Blood MQTT implementation with a TLS provider | Most control over protocol behavior. | Maintain a protocol stack. No first-party MQTT or AMQP package found for 0.0.30. The [Blood TLS caveats](https://github.com/anomalyco/blood/blob/v0.0.30/README.md#cryptography-and-tls) also require separate evaluation. |
+| Managed C# host calling Blood | Broad reference API. | Adds a runtime and an additional ownership boundary to every module. Useful as an independent comparator. |
+
+The Rust [session owner](https://github.com/jams4code/iotedge-module-rs/blob/a5de046c0d28590c22bceb91e7236eb2d2b7534d/crates/iotedge-module/src/session.rs)
+and [capacity accounting](https://github.com/jams4code/iotedge-module-rs/blob/a5de046c0d28590c22bceb91e7236eb2d2b7534d/crates/iotedge-module/src/capacity.rs)
+informed the single owner and separate count and byte limits. Consider a
+replacement when deferred settlement, responsive cancellation, multiple
+identities or another transport becomes a requirement. Require the same
+standalone consumer and fault suite, plus independent tests of identity
+rotation, renewal, fragmented traffic, bounded resources and interoperability
+on a real, authorized runtime before making deployment claims.
+
+## Native boundary
+
+[Setup](../tools/native.py) fetches [Azure IoT C SDK 1.15.0](https://github.com/Azure/azure-iot-sdk-c/tree/97cb2a98767a101d7bfeb51436bd838727d7eef1)
+at `97cb2a98767a101d7bfeb51436bd838727d7eef1` and checks its top-level
+submodule revisions against the commit. The build enables Edge modules,
+MQTT and OpenSSL. AMQP, service clients, sample programs and native logging
+are disabled. `HAS_OPENSSL3=OFF` selects the upstream fallback for an
+unused certificate request generator. The active MQTT TLS path uses host
+OpenSSL. Negative tests change the trust root or certificate IP independently.
+
+Native build output and upstream licenses stay under `dist/native/`.
+A C compiler builds [one adapter](../lib/native/edge.c) with warnings as errors.
+The adapter and required static archives are combined into
+`libazure_iot_edge_v1.a`. The linker also needs host curl, OpenSSL, UUID and
+standard system libraries. A fetched package with native C sources could
+not reliably resolve the private SDK headers under Blood 0.0.30's dependency
+rules. Linking a named archive via `LIBRARY_PATH` keeps paths out of
+[the package manifest](../lib/package.blood). There is no packaged binary
+release. Treat the local prefix as trusted build output. Its revision stamp
+detects stale configuration, while the ABI probe checks the adapter version
+and SDK version string. Neither authenticates an arbitrary archive.
+
+[Blood](../lib/native.blood) declares a private service and grants access
+through `Edge`. `.Env` permits the environment read and `allow_ffi` permits
+native calls. The service exposes no callback entry into Blood. The SDK's
+global initialization and HSM state require a process-wide single-owner
+guard. The handle, operation slots and queue belong to the client. Do not
+use this adapter alongside other owners of the same native globals.
+
+## Ownership and failure
+
+- A linear client owns the handle. One owner serializes submissions, polling
+  and close. The C SDK copies submitted data before the call returns. The
+  adapter holds no borrowed Blood storage between calls.
+- [LL callbacks](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L193-L214)
+  run in the caller's work step. The adapter copies counted bytes and bounded
+  printable text. Blood takes its own copy when consuming a queued event.
+  No C pointers escape to the application.
+- The [module input callback](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_core_ll.c#L666-L727)
+  settles on return. The [MQTT implementation](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L4023-L4072)
+  acknowledges accepted and rejected messages. We accept after a successful
+  copy and abandon on failure. Once an input is refused, later inputs cannot
+  be acknowledged on that session. This preserves PUBACK order. The caller
+  observes overflow even when allocation of a new event failed.
+- Every submission reserves a terminal result slot. Only a matching result
+  releases its Blood reservation. On close the owner collects queued events,
+  keeps the unresolved ledger and destroys the LL client with callback
+  storage still valid. Callbacks triggered by destruction cannot convert an
+  uncertain send into success. No durable queue or exactly-once guarantee
+  exists.
+- [Inbound method callbacks](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_core_ll.c#L847-L883)
+  require a response before returning through the public module API. A
+  polling application cannot answer later through this interface. The
+  [outbound LL method calls](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L339-L384)
+  block and the serialized timeout is [ignored by Edge](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_edge.c#L42-L46).
+  Defer both directions until request ownership, independent response and
+  connection deadlines, and continued MQTT progress can be demonstrated.
+
+## Timing and recovery
+
+The [workload adapter](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/provisioning_client/adapters/hsm_client_http_edge.c#L405-L440)
+performs synchronous requests with a 60-second time check. The local signer
+checks the requested key, algorithm, module scope and expiry, then returns a
+synthetic digest. It demonstrates the call path and use of the response.
+Live authorization, long-running SAS renewal and trust rotation remain
+unverified. Close and reopen to retrieve a new trust bundle.
+
+The C SDK marks a [connection attempt](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2731-L2787)
+only after signing succeeds. A failed signer can therefore receive a request
+on every work step before transport retry policy applies. The adapter uses
+a monotonic clock to space unauthenticated steps by 100 ms, starting with
+one immediate attempt. Queued results, connected work and teardown bypass
+this limit. The trade-off is a few extra steps of startup latency. The
+signer tests check both the request count under persistent failure and a
+successful exchange after three HTTP 500 responses.
+
+The [MQTT implementation](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L46-L65)
+has separate clocks. Their enforcement depends on continued polling and
+transport state. They do not bound time spent waiting in a local queue.
+
+| Wait | Behavior of the pinned backend |
+| --- | --- |
+| CONNACK | 30 seconds by default. Configurable independently of retry policy. |
+| Published telemetry | [Resend after more than 60 s and time out around 120 s](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2498-L2545). Reconnection can alter resend scheduling. |
+| On-demand twin GET | 60 s backend timeout. An unusable response completes with `TwinFailed`. |
+| Reported state | 300 s backend timeout. A timeout can produce status 408. |
+
+The restart case deliberately drops the session after PUBLISH and before
+PUBACK. In local runs the subscribed client took about 61 seconds to resend
+with the original packet ID and DUP flag, then processed another input.
+The timeout case withholds PUBACK across the resend and observes both
+`TimedOut` and a disconnect. A caller that stops waiting sooner must either
+continue polling for a late result or close with uncertainty. A caller
+deadline cannot interrupt an in-progress native call. Use a separate process
+if a hard external deadline is essential.

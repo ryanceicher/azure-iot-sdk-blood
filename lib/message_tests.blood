@@ -1,0 +1,58 @@
+namespace azure_iot
+
+test "metadata round trip owns fields and preserves binary data" {
+    let msg = Message {
+        body: [0, 128, 255, 0],
+        message_id: "m",
+        correlation_id: "c + / ? %",
+        content_type: "application/octet-stream",
+        content_encoding: "binary",
+        properties: [Property { key: "lang", value: "en" }, Property { key: "empty", value: "" }],
+    }
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("in\x00device\x00source")
+    let fields = metadata("", msg)?
+    wire.push_bytes(fields.view_of())
+    let event = input_event(msg.body.clone(), wire.view_of())?
+    wire.clear()
+    let .Input { name, source_device, source_module, message } = event else { fail std.NotFound {} }
+    assert name == "in" && source_device == "device" && source_module == "source"
+    assert message.body == msg.body && message.message_id == "m"
+    assert message.correlation_id == msg.correlation_id
+    assert message.content_type == msg.content_type && message.content_encoding == "binary"
+    assert message.properties.len() == 2 && message.properties[0].key == "lang"
+    assert message.properties[0].value == "en" && message.properties[1].value == ""
+}
+
+test "metadata rejects malformed or reserved application fields" {
+    let property = Property { key: "x", value: "abc" }
+    let cases: Vec<Vec<Property>> = [[Property { key: "", value: "x" }], [property.clone(), property.clone()],
+                   [Property { key: "$$.on", value: "override" }],
+                   [Property { key: "x", value: "line\nbreak" }],
+                   [Property { key: "x", value: "é" }]]
+    for fields in cases {
+        let .Err(e) = try metadata("", Message { body: [], properties: fields.clone() })
+            else { fail std.NotFound {} }
+        assert e == .InvalidProperty
+    }
+    let .Err(e) = try metadata("", Message { body: [], correlation_id: "a\x00b" })
+        else { fail std.NotFound {} }
+    assert e == .InvalidProperty
+}
+
+test "application property and payload limits include framing" {
+    let big = Message { body: Vec.filled(MAX_BODY - 5, 0) }
+    assert metadata("", big)?.len() == 5
+    let .Err(e) = try metadata("x", big) else { fail std.NotFound {} }
+    assert e == .TooLarge
+    let msg = Message { body: [], properties: Vec.filled(65, Property { key: "x", value: "y" }) }
+    let .Err(err) = try metadata("", msg) else { fail std.NotFound {} }
+    assert err == .TooLarge
+}
+
+test "malformed native frames fail without indexing past the end" {
+    for text in ["", "x", "\x00\x00\x00\x00\x00\x00\x00x", "a\x00b\x00c\x00d\x00e\x00f\x00g\x00h\x00"] {
+        let .Err(e) = try input_event([], text) else { fail std.NotFound {} }
+        assert e == .NativeFailure
+    }
+}

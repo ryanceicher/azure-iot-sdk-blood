@@ -1,0 +1,45 @@
+namespace azure_iot
+
+// The wire between Blood and the locally built v1 adapter. No native handles,
+// borrowed slices, or SDK enum values are part of the public event model.
+@derive(Copy)
+@repr(transparent)
+priv struct Handle { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Settings {
+    max_pending: u64,
+    max_events: u64,
+    max_bytes: u64,
+    retry_seconds: u64,
+    retry: u32,
+    inputs: u32,
+    watch_twin: u32,
+    connect_seconds: u32,
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Header {
+    id: u64 = 0,
+    size: u64 = 0,
+    meta: u64 = 0,
+    kind: i32 = 0,
+    status: i32 = 0,
+}
+
+priv extern service Native {
+    fn abi() -> u32 = "biot_abi"
+    fn open(settings: Settings, env: [u8], mut error: i32) -> Option<Handle> = "biot_open"
+    fn close(h: Handle) = "biot_close"
+    fn work(h: Handle) -> i32 = "biot_work"
+    fn peek(h: Handle, mut header: Header) = "biot_peek"
+    fn pop(h: Handle, mut body: [u8], mut meta: [u8]) -> i32 = "biot_pop"
+    fn send(h: Handle, id: u64, body: [u8], meta: [u8]) -> i32 = "biot_send"
+    fn report(h: Handle, id: u64, patch: [u8]) -> i32 = "biot_report"
+    fn get_twin(h: Handle, id: u64) -> i32 = "biot_get_twin"
+}
+
+/// Grants native access to the workload socket, process environment and MQTT transport.
+pub bundle Edge = { Native }

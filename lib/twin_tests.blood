@@ -1,0 +1,45 @@
+namespace azure_iot
+
+test "desired versions need a baseline after a gap and never roll back" {
+    let v = Versions {}
+    assert observe(mut v, .Patch, 1) == .Gap
+    assert observe(mut v, .Full, 1) == .Snapshot
+    assert observe(mut v, .Patch, 2) == .Next
+    assert observe(mut v, .Patch, 2) == .Stale
+    assert observe(mut v, .Patch, 5) == .Gap
+    assert observe(mut v, .Patch, 6) == .Gap
+    assert observe(mut v, .Full, 4) == .Stale
+    assert observe(mut v, .Full, 6) == .Snapshot
+    assert observe(mut v, .Patch, 7) == .Next
+    assert observe(mut v, .Full, std.u64.MAX) == .Snapshot
+    assert observe(mut v, .Patch, 0) == .Stale
+}
+
+test "full and partial twin documents use different paths" {
+    let full = r#"{"desired":{"$version":5},"reported":{"$version":88}}"#
+    let partial = r#"{"$version":6,"a":null}"#
+    assert twin_version(full, .Full) == .Some(5)
+    assert twin_version(full, .Patch).is_none()
+    assert twin_version(partial, .Patch) == .Some(6)
+    assert twin_version(partial, .Full).is_none()
+    for invalid in ["", "[", "null", r#"{"$version":"6"}"#, r#"{"$version":-1}"#] {
+        assert twin_version(invalid, .Patch).is_none()
+    }
+}
+
+test "invalid snapshots retain request IDs and invalidate sequencing" {
+    let v = Versions { latest: .Some(9), synced: true }
+    let id = OperationId { value: 42 }
+    let bad: Vec<u8> = [255]
+    let .TwinFailed { id: result } = twin_event(mut v, .Full, .Some(id), bad.view_of())
+        else { fail std.NotFound {} }
+    assert result == .Some(id)
+    assert observe(mut v, .Patch, 10) == .Gap
+}
+
+test "reported patches require a complete JSON object" {
+    validate_patch(r#"{"threshold":12,"remove":null}"#)?
+    for invalid in ["", "[]", "null", "true", "{", "{}{}", r#"{"a":}"#] {
+        assert (try validate_patch(invalid)) == .Err(.InvalidPatch)
+    }
+}

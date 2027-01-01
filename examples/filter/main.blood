@@ -1,0 +1,49 @@
+namespace filter
+
+// A one-message module. Route only input1 to this example.
+// The message owns its bytes and properties after poll returns.
+priv fn forward(mut client: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    let sent: Option<azure_iot.OperationId> = .None
+    while timer.elapsed_ms() < 15000 {
+        let .Some(event) = client.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Input { name, message, .. } if name == "input1" && sent.is_none() => {
+                sent = .Some(client.send_to_output("output1", message)?)
+            },
+            .Delivery { id, outcome } => return sent == .Some(id) && outcome == .Acknowledged,
+            .Overflow => return false,
+            _ => {},
+        }
+    }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, azure_iot.Edge } {
+        let options = azure_iot.Options { receive_inputs: true }
+        let client = azure_iot.from_environment(options) catch {
+            e => {
+                std.sys.Stdio.eprintln("Open failed: $e")
+                return 1
+            },
+        }
+        let acknowledged = forward(mut client) catch {
+            e => {
+                std.sys.Stdio.eprintln("Forward failed: $e")
+                false
+            },
+        }
+        let report = azure_iot.close(move client)
+        if !acknowledged || !report.unconfirmed.is_empty() || report.error.is_some() {
+            std.sys.Stdio.eprintln("Delivery unconfirmed")
+            return 2
+        }
+        std.sys.Stdio.eprintln("Peer acknowledged output1")
+        0
+    }
+}

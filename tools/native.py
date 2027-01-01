@@ -1,0 +1,177 @@
+"""Build the pinned C SDK in a private prefix and link the local adapter."""
+
+import argparse
+import fcntl
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = ROOT / "dist/native"
+SDK = PREFIX / "sdk"
+REVISION = "97cb2a98767a101d7bfeb51436bd838727d7eef1"
+ORIGIN = "https://github.com/Azure/azure-iot-sdk-c.git"
+# Increment for a change to the CMake configuration or installation layout.
+STAMP = f"{REVISION} linux-amd64 mqtt-edge-openssl-1\n"
+LIBRARIES = (
+    "iothub_client_mqtt_transport",
+    "umqtt",
+    "iothub_client",
+    "parson",
+    "prov_auth_client",
+    "hsm_security_client",
+    "uhttp",
+    "aziotsharedutil",
+    "c_logging_v2",
+    "c_logging_v2_core",
+    "macro_utils_c",
+)
+
+
+def run(*args, cwd=ROOT, **kwargs):
+    subprocess.run(args, cwd=cwd, check=True, **kwargs)
+
+
+def verify():
+    stamp = SDK / "revision"
+    if not stamp.is_file() or stamp.read_text() != STAMP:
+        raise ValueError("run make setup-native with the matching SDK revision")
+    for name in LIBRARIES:
+        if not (SDK / "lib" / f"lib{name}.a").is_file():
+            raise ValueError(f"missing {name} archive in {SDK}. Move the incomplete prefix aside")
+
+
+def setup():
+    if SDK.exists():
+        verify()
+        return
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        source = Path(work) / "source"
+        build = Path(work) / "build"
+        stage = Path(work) / "prefix"
+        run("git", "init", "-q", "-b", "sdk-source", source)
+        run("git", "fetch", "-q", "--no-tags", "--depth=1", ORIGIN, REVISION, cwd=source)
+        run("git", "checkout", "-q", "--detach", REVISION, cwd=source)
+        # Only the pinned top-level gitlinks. The build does not need nested test repos.
+        run("git", "submodule", "update", "-q", "--init", "--depth=1", "--jobs=4", cwd=source)
+        status = subprocess.check_output(["git", "submodule", "status"], cwd=source)
+        if any(not line.startswith(b" ") for line in status.splitlines()):
+            raise ValueError("a submodule differs from the pinned Azure C SDK")
+        # The upstream CSR generator is unrelated to module SAS and requires an
+        # older OpenSSL API. Select its upstream compatibility stub, retaining
+        # OpenSSL peer and hostname verification in the actual TLS transport.
+        run(
+            "cmake",
+            "-S",
+            source,
+            "-B",
+            build,
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_INSTALL_PREFIX={stage}",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+            "-Duse_edge_modules=ON",
+            "-Duse_mqtt=ON",
+            "-Duse_openssl=ON",
+            "-Duse_amqp=OFF",
+            "-Duse_prov_client=OFF",
+            "-Dbuild_service_client=OFF",
+            "-Dbuild_provisioning_service_client=OFF",
+            "-Dskip_samples=ON",
+            "-Dno_logging=ON",
+            "-Ddont_use_uploadtoblob=ON",
+            "-DHAS_OPENSSL3=OFF",
+        )
+        run("cmake", "--build", build, "--target", "install", "--parallel", "4")
+        # Retain licenses beside the local installation, never the checkout or credentials.
+        for path in [
+            source / "LICENSE",
+            *source.glob("*/LICENSE"),
+            *source.glob("deps/*/LICENSE"),
+            *source.glob("provisioning_client/deps/*/LICENSE"),
+        ]:
+            target = stage / "licenses" / path.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        (stage / "revision").write_text(STAMP)
+        stage.rename(SDK)
+    verify()
+
+
+def compile_c(*args):
+    run(
+        os.environ.get("CC", "cc"),
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-fPIC",
+        "-O2",
+        "-isystem",
+        SDK / "include",
+        *args,
+    )
+
+
+def check_queue():
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        program = Path(work) / "check-queue"
+        compile_c(
+            "-UNDEBUG",
+            ROOT / "tests/native_queue.c",
+            PREFIX / "lib/libazure_iot_edge_v1.a",
+            "-lcurl",
+            "-lssl",
+            "-lcrypto",
+            "-luuid",
+            "-lm",
+            "-lrt",
+            "-pthread",
+            "-o",
+            program,
+        )
+        run(program, cwd=work, env={}, timeout=10)
+    print("Native queue preserves reserved results and refuses inputs after overflow")
+
+
+def adapter():
+    verify()
+    lib = PREFIX / "lib"
+    lib.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        stage = Path(work)
+        compile_c("-c", ROOT / "lib/native/edge.c", "-o", stage / "edge.o")
+        # The fetched Blood package links one versioned archive. Keep the
+        # transitive library names and header search paths out of the consumer.
+        archive = "libazure_iot_edge_v1.a"
+        commands = [f"CREATE {archive}", "ADDMOD edge.o"]
+        commands.extend(f"ADDLIB ../sdk/lib/lib{name}.a" for name in LIBRARIES)
+        run("ar", "-M", input="\n".join([*commands, "SAVE", "END", ""]), text=True, cwd=stage)
+        (stage / archive).replace(lib / archive)
+    print(f"Azure IoT C SDK {REVISION[:12]} and adapter ready. LIBRARY_PATH={lib}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("setup", "adapter"))
+    args = parser.parse_args()
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        raise ValueError("the native adapter requires Linux AMD64")
+    PREFIX.mkdir(parents=True, exist_ok=True)
+    with (PREFIX / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "setup":
+            setup()
+        adapter()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Native setup failed — {exc}")

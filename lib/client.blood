@@ -1,0 +1,199 @@
+namespace azure_iot
+
+/// A single owner must poll regularly and close exactly once. The native SDK
+/// shares process-global state, so a second live client fails with Busy.
+pub linear struct ModuleClient {
+    priv handle: Handle,
+    priv ledger: Ledger,
+    priv versions: Versions = Versions {},
+}
+
+/// Initialize the local workload identity. Success means the client exists.
+/// Wait for Event.Connected to observe the MQTT handshake.
+pub fn from_environment(options: Options = Options {}) -> ModuleClient
+    needs { Edge, std.sys.Env } fails { Error } {
+    let config = settings(options)?
+    let env = environment()?
+    if Native.abi() != 1 { fail .IncompatibleAdapter }
+    let code: i32 = 0
+    let .Some(handle) = Native.open(config, env.view_of(), mut code) else {
+        match code {
+            1 => fail .EnvironmentChanged,
+            2 => fail .Busy,
+            4 => fail .WorkloadUnavailable,
+            _ => fail .NativeFailure,
+        }
+    }
+    ModuleClient {
+        handle,
+        ledger: Ledger { limit: options.max_pending, byte_limit: options.max_pending_bytes },
+    }
+}
+
+priv struct Ledger {
+    limit: u64,
+    byte_limit: u64,
+    overflowed: bool = false,
+    bytes: u64 = 0,
+    next: u64 = 1,
+    entries: Vec<Pending> = [],
+}
+
+priv fn prepare(ledger: Ledger, op: Operation, bytes: u64) -> Pending fails { Error } {
+    if ledger.overflowed || ledger.next == std.u64.MAX { fail .ReopenRequired }
+    if bytes > ledger.byte_limit { fail .TooLarge }
+    if ledger.entries.len() >= ledger.limit || bytes > ledger.byte_limit - ledger.bytes {
+        fail .Backpressure
+    }
+    Pending { id: OperationId { value: ledger.next }, operation: op, bytes }
+}
+
+priv fn accepted(mut ledger: Ledger, pending: Pending, result: i32) -> OperationId fails { Error } {
+    if result == 2 { fail .ReopenRequired }
+    if result != 0 { fail .NativeFailure }
+    ledger.entries.push(pending)
+    ledger.bytes += pending.bytes
+    ledger.next += 1
+    pending.id
+}
+
+priv fn finish(mut ledger: Ledger, id: OperationId, op: Operation) fails { Error } {
+    for i in 0..ledger.entries.len() {
+        if ledger.entries[i].id == id && ledger.entries[i].operation == op {
+            let entry = ledger.entries.swap_remove(i) catch { _ => fail .NativeFailure }
+            ledger.bytes -= entry.bytes
+            return
+        }
+    }
+    fail .NativeFailure
+}
+
+/// Includes completed operations until their result is returned by poll.
+pub fn ModuleClient.pending(client: ModuleClient) -> u64 { client.ledger.entries.len() }
+
+pub fn ModuleClient.pending_bytes(client: ModuleClient) -> u64 { client.ledger.bytes }
+
+priv fn publish(mut client: ModuleClient, output: str, message: Message) -> OperationId
+    needs { Edge } fails { Error } {
+    let meta = metadata(output, message)?
+    let pending = prepare(client.ledger, .Send, message.body.len() + meta.len())?
+    let result = Native.send(client.handle, pending.id.value, message.body.view_of(), meta.view_of())
+    accepted(mut client.ledger, pending, result)?
+}
+
+/// Queue a message for the default route. An ID means local acceptance only.
+pub fn ModuleClient.send(mut client: ModuleClient, message: Message) -> OperationId
+    needs { Edge } fails { Error } {
+    publish(mut client, "", message)?
+}
+
+/// Queue a message for a named output. Match the ID against Event.Delivery.
+pub fn ModuleClient.send_to_output(mut client: ModuleClient, output: str,
+                                   message: Message) -> OperationId needs { Edge } fails { Error } {
+    if output.len() > 128 || !safe_segment(output, "-._~") { fail .InvalidOutput }
+    publish(mut client, output, message)?
+}
+
+/// Reserve space for a full response. The result carries the returned ID.
+/// Unsolicited snapshots from watch_twin have no ID.
+pub fn ModuleClient.get_twin(mut client: ModuleClient) -> OperationId needs { Edge } fails { Error } {
+    let pending = prepare(client.ledger, .GetTwin, MAX_TWIN)?
+    let result = Native.get_twin(client.handle, pending.id.value)
+    accepted(mut client.ledger, pending, result)?
+}
+
+/// Submit a JSON object patch. Event.Reported contains the backend status.
+pub fn ModuleClient.report(mut client: ModuleClient, patch: str) -> OperationId
+    needs { Edge } fails { Error } {
+    validate_patch(patch)?
+    let pending = prepare(client.ledger, .Report, patch.len())?
+    let result = Native.report(client.handle, pending.id.value, patch)
+    accepted(mut client.ledger, pending, result)?
+}
+
+priv fn next_event(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error } {
+    let h = Header {}
+    Native.peek(client.handle, mut h)
+    if h.kind == 0 { return .None }
+    if h.size > MAX_BODY || h.meta > MAX_META { fail .NativeFailure }
+    let body: Vec<u8> = Vec.filled(h.size, 0)
+    let meta: Vec<u8> = Vec.filled(h.meta, 0)
+    if Native.pop(client.handle, mut body.items.slice_mut(0, h.size),
+                  mut meta.items.slice_mut(0, h.meta)) != 0 { fail .NativeFailure }
+    let id = OperationId { value: h.id }
+    let event: Event = match h.kind {
+        1 => input_event(move body, meta.view_of())?,
+        2 => .Connected,
+        3 => {
+            client.versions.synced = false
+            .Disconnected { reason: reason(h.status) }
+        },
+        4 => {
+            finish(mut client.ledger, id, .Send)?
+            let outcome: Delivery = match h.status {
+                0 => .Acknowledged,
+                1 => .TimedOut,
+                _ => .Failed,
+            }
+            .Delivery { id, outcome }
+        },
+        5 | 6 => {
+            let request: Option<OperationId> = if h.id == 0 {
+                .None
+            } else {
+                finish(mut client.ledger, id, .GetTwin)?
+                .Some(id)
+            }
+            let kind: TwinKind = if h.kind == 5 { .Full } else { .Patch }
+            twin_event(mut client.versions, kind, request, body.view_of())
+        },
+        7 => {
+            finish(mut client.ledger, id, .Report)?
+            .Reported { id, status: h.status }
+        },
+        8 => .Overflow,
+        _ => fail .NativeFailure,
+    }
+    .Some(event)
+}
+
+/// Return one owned event. If none is queued, perform at most one LL work step.
+/// Before authentication the adapter spaces these steps by at least 100 ms.
+/// The owner controls pacing and cancellation between calls. Workload API
+/// requests inside a step are synchronous and can block.
+pub fn ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error } {
+    if next_event(mut client)? is .Some(event) { return .Some(event) }
+    if client.ledger.overflowed { fail .ReopenRequired }
+    let result = Native.work(client.handle)
+    // Keep draining queued results, but refuse submissions immediately even
+    // when the pending budget would otherwise suggest retrying later.
+    if result == 1 { client.ledger.overflowed = true }
+    else if result != 0 { fail .NativeFailure }
+    next_event(mut client)?
+}
+
+/// Stop immediately without another network work step. Drain with poll first
+/// for graceful shutdown. A missing acknowledgement leaves delivery uncertain.
+pub fn close(move client: ModuleClient) -> CloseReport needs { Edge } {
+    let unread: Vec<Event> = []
+    let error: Option<Error> = .None
+    loop {
+        let item = next_event(mut client) catch {
+            e => {
+                error = .Some(e)
+                break
+            },
+        }
+        let .Some(event) = item else { break }
+        unread.push(move event)
+    }
+    let ModuleClient { handle, ledger, .. } = client
+    Native.close(handle)
+    CloseReport { unconfirmed: ledger.entries, unread, error }
+}
+
+/// Discard pending work and queued events. Useful for defer on error paths.
+pub fn close_quiet(move client: ModuleClient) needs { Edge } {
+    let ModuleClient { handle, .. } = client
+    Native.close(handle)
+}

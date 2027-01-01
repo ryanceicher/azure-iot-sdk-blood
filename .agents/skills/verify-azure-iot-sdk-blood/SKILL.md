@@ -1,0 +1,52 @@
+---
+name: verify-azure-iot-sdk-blood
+description: Build the Blood ModuleClient and replay local workload, MQTT, delivery, shutdown and twin scenarios to diagnose a change or collect PR evidence.
+---
+
+# Verify the module client
+
+Use a trusted Linux AMD64 checkout. The [prerequisites](../../../CONTRIBUTING.md#trusted-setup)
+include OpenSSL and the C build tools. From the root, run `make doctor`.
+If needed, run `make setup-blood setup-native` for the pinned downloads.
+A stale or partial native install should be inspected and moved aside
+before setup. Build with `make sdk-build` to refresh the adapter and
+applications. Serialize compiler commands and verifier runs.
+
+## Replay
+
+Run the [driver](../../../tools/verify_edge.py) with its default applications.
+
+```sh
+python3 -E -s -B tools/verify_edge.py --case environment --case lost-ack --case forward
+```
+
+The driver binds `127.0.0.1:8883` before launching each module. If occupied,
+use another isolated network namespace or wait for the current verifier.
+Leave the existing listener alone. The driver creates a temporary workload
+socket, trust material and synthetic process environment. Do not run the
+binaries directly with inherited credentials or point the peer at live Edge.
+
+- `environment` rejects invalid settings and trust retrieval failure.
+- `lost-ack` confirms that a wrong PUBACK leaves the send unresolved.
+- `forward` verifies signing scope, a TLS MQTT CONNECT, binary input, named
+  output and correlation metadata. The child must wait for peer PUBACK.
+
+Use `--help` for other cases, including `twins`, `overflow`, `restart`
+(about 61 s) and `timeout` (about 120 s). For full evidence run
+`make sdk-check`. It builds a fresh Git consumer and validates the
+[compatibility inventory](../../../docs/compatibility.md) against the run.
+
+## Inspect and finish
+
+Reopen the printed JSON path under `dist/verification/`. Check the expected
+cases, outcome, head, dirty flag, binary digests, workload counts, observed
+transport, elapsed times and packet IDs. Missing CONNECT is expected in
+several negative cases. For `restart` compare both session records, the
+repeated ID, DUP flag and later acknowledged publication. Preserve failed
+attempts alongside recovery. A passing local simulation establishes no
+downstream route or cloud receipt.
+
+The harness terminates child processes and releases listeners, sockets and
+temporary keys on exit. If interrupted, confirm the port is free and use
+only the run's own temporary directory for cleanup. Keep generated reports
+out of the index. Summarize evidence without payloads or credentials.

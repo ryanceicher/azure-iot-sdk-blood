@@ -1,0 +1,262 @@
+# Building a Blood module
+
+The first client targets Linux AMD64, Blood 0.0.30 and the IoT Edge 1.6
+module environment. It supports one active client in a process and MQTT
+over TLS on TCP port 8883. Read [the limits](compatibility.md) before using
+the API for work that depends on durability or downstream delivery.
+
+## Run the example locally
+
+Follow [trusted setup](../CONTRIBUTING.md#trusted-setup). Build the
+[one-message filter](../examples/filter/main.blood) and run it in a disposable
+environment. Run commands from the repository root.
+
+```sh
+make sdk-build
+python3 -E -s -B tools/verify_edge.py --case environment --case forward
+```
+
+The second command supplies synthetic settings, generates a short-lived
+certificate, starts a workload socket and binds `127.0.0.1:8883`. It checks
+invalid settings, a failed trust request and successful forwarding to
+`output1`. It sends bytes 0 through 255, checks every byte, both IDs, content
+metadata, application properties and the output name, then acknowledges the
+publication. A successful module exits only after its delivery event.
+
+Use `make sdk-check` to run the complete suite including a fresh Git
+consumer. Allow about four minutes for the reconnect and timeout scenarios.
+The harness removes its temporary socket, certificate and child processes.
+It keeps a redacted JSON file per run under `dist/verification/`. Check the
+printed file's revision, dirty flag, binary hashes, timeouts, elapsed times,
+workload counts, negotiated TLS versions, packet IDs, DUP flags and outcome.
+A selected subset is evidence for those cases alone. The test peer never
+routes messages. See the [verification procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md).
+
+## Use as a Git dependency
+
+Run `make setup-blood setup-native doctor` in a trusted checkout at the exact
+commit to consume. This prepares the native archive. Use a fresh directory
+outside the repository. This example uses a committed local Git checkout so
+it also works before publication. For a shared lockfile use a reachable Git
+URL at the same revision in place of the local URL.
+
+```sh
+sdk=$(pwd)
+rev=$(git rev-parse HEAD)
+repo=$(python3 -c 'import pathlib; print(pathlib.Path.cwd().as_uri())')
+export LIBRARY_PATH="$sdk/dist/native/lib"
+export BLOOD_TOOLCHAIN=local
+blood="$HOME/.blood/toolchains/v0.0.30/blood"
+work=$(mktemp -d)
+cd "$work"
+"$blood" new filter
+cd filter
+cp "$sdk/examples/filter/main.blood" main.blood
+"$blood" pkg add "$repo" --rev "$rev" --path lib --name azure_iot --caps Env --allow-ffi
+"$blood" pkg lock
+"$blood" pkg fetch
+"$blood" pkg fetch --offline
+"$blood" check --frozen
+"$blood" lint --frozen
+"$blood" build --release --frozen -o "$work/filter-app"
+cd "$sdk"
+python3 -E -s -B tools/verify_edge.py --filter "$work/filter-app" --case forward
+```
+
+Keep the application manifest and lock together. The [.Env and FFI grants](../examples/filter/package.blood)
+allow the library to read process configuration and call the local native
+archive. Native code can access the process, workload socket and network.
+Inspect both the Git revision and the archive source before granting it.
+No callback grant, headers, handwritten C or system-wide SDK install is needed
+by the application. Rebuild the archive when changing the checkout or SDK
+revision. Use the same Clang and LLD pair as [the doctor](toolchain.md).
+
+## Opening and polling
+
+Provide `std.sys.Host` and `azure_iot.Edge` at the application boundary.
+`azure_iot.from_environment()` returns a linear `ModuleClient`. Pass
+`azure_iot.Options { receive_inputs: true, watch_twin: true }` to opt into
+inputs and unsolicited twin events. Each is off by default. There is no
+callback thread.
+
+| Required environment value | Accepted form |
+| --- | --- |
+| `IOTEDGE_IOTHUBHOSTNAME` | Dotted ASCII host name up to 253 bytes |
+| `IOTEDGE_GATEWAYHOSTNAME` | Gateway host, including single labels or IPv4. No scheme or port |
+| `IOTEDGE_DEVICEID`, `IOTEDGE_MODULEID`, `IOTEDGE_MODULEGENERATIONID` | 1–128 ASCII letters, digits, `-._~`. Exclude `.` and `..` |
+| `IOTEDGE_AUTHSCHEME` | Exactly `sasToken` |
+| `IOTEDGE_WORKLOADURI` | `unix:///absolute/path` with a socket path up to 107 bytes and no ASCII controls, query or fragment |
+
+The client uses workload API `2018-06-28` for the trust bundle and signing,
+even if `IOTEDGE_APIVERSION` differs. It rejects `EdgeHubConnectionString`
+and `IotHubConnectionString` when present. Keep the process environment
+unchanged for the session. A mismatch between a Blood environment layer and
+the process fails with `EnvironmentChanged`. Local configuration errors
+report variable names without values. `Busy` means another client owns the
+native state. `WorkloadUnavailable` covers failure of the native environment
+constructor, including trust retrieval.
+
+A successful constructor has not yet connected. Use `client.poll()` regularly.
+It returns one owned event or `.None`. It serves queued events first, otherwise
+advances the backend at most once. While disconnected, the first step runs
+immediately and subsequent steps are spaced at least 100 ms apart to limit
+workload requests. The adapter never sleeps to enforce this interval.
+The example waits 5 ms after an idle step and
+checks a 15 s caller deadline between steps. Workload calls may block inside
+construction or a poll for about a minute each. A failed sign can be retried
+without a connection event. See [timing](architecture.md#timing-and-recovery).
+
+On `Connected` the MQTT handshake succeeded. Subscription readiness is
+separate. On `Disconnected { reason }` the transport may reconnect as polling
+continues. `retry` defaults to `.ExponentialWithJitter`. `.None` disables
+transport retries after the initial connection attempt. Signing can fail
+before that attempt, so continued polling can retry signing under either
+policy. `retry_seconds`
+defaults to zero for no overall retry limit and accepts up to 4294967295.
+`connect_seconds` bounds the backend CONNACK wait, defaults to 30 and
+accepts 1–65535. Neither is an end-to-end send timeout.
+
+## Messages and capacity
+
+A `Message` contains an owned `Vec<u8>` body. Optional `message_id`,
+`correlation_id`, `content_type` and `content_encoding` are strings.
+An empty system field is omitted. Application `properties` are a vector of
+`Property { key, value }`. Use printable ASCII, unique case-sensitive
+nonempty keys and no leading `$` in a key. Values can be empty on output.
+The C decoder skips empty input values and merges duplicate keys before
+Blood receives them. Source IDs are receive-only. Their absence is an empty
+string. Other system properties and raw MQTT topic spelling are outside the
+round-trip contract.
+
+- `client.send(message)` selects the default output. `client.send_to_output(name, message)`
+  takes a name using the same safe characters and length as a module ID.
+  An accepted call copies its data and returns a session-local `OperationId`.
+- Use `Event.Delivery { id, outcome }` to match the result. `Acknowledged`
+  means peer PUBACK, `TimedOut` means the backend gave up waiting and
+  `Failed` covers other terminal failures. A timeout can follow successful
+  receipt at the peer. Choose an application message ID for deduplication.
+- `Event.Input { name, source_device, source_module, message }` is already
+  admitted. Opting in accepts **all** routed inputs, including names the
+  application ignores. The adapter acknowledges a QoS 1 input after copying
+  it into volatile memory. A crash or forwarding error can then lose it.
+  Use the one-shot example only with a single test input.
+
+| Budget | Default | Accepted range |
+| --- | --- | --- |
+| `max_pending`, `max_incoming` | 32 each | 1–1024 each |
+| `max_pending_bytes`, `max_incoming_bytes` | 1 MiB each | 1 byte–64 MiB each |
+
+The outgoing budget counts body bytes plus NUL-terminated output, four system
+fields and key/value pairs. A report reserves its patch length, a GET reserves
+128 KiB for its result. `pending()` and `pending_bytes()` include completed
+operations until polled. `TooLarge` means an item cannot fit. `Backpressure`
+means capacity is reserved. No ID is consumed on either failure. A send
+allows at most 256 KiB including the local framing, 16 KiB metadata and 64
+properties. These limits do not guarantee acceptance by the service or bound
+all memory used by the native SDK, TLS, decoding or caller-owned copies.
+
+The incoming budget covers inputs, connection events and unsolicited twins.
+Inputs allow a 256 KiB body plus 16 KiB metadata including name and source.
+An uncopyable input or exhausted receive budget latches `Overflow`. The
+adapter withholds the input PUBACK and refuses later inputs on that
+connection. Drain already copied results and close. Further valid submissions
+fail with `ReopenRequired` even when the pending budget is full. Redelivery
+is unverified. The separate reserved operation
+slots allow terminal results to survive pressure on incoming events.
+
+## Twins
+
+`client.get_twin()` requests a full document. `watch_twin` opts into the
+backend's initial snapshot and subsequent desired updates. The pinned C
+transport can subscribe to desired patches and issue an extra GET when
+setting up replies for a manual read or report. With watching off, the
+application receives only its requested results. Match `Event.Twin`
+or `TwinFailed` by `id`. Unsolicited updates use `.None`. The C GET callback
+provides data without an HTTP status. An empty, malformed, oversized or
+unversioned GET response yields `TwinFailed`. A parseable versioned snapshot
+alone cannot establish freshness.
+
+Read `TwinUpdate.json` as the original UTF-8 document up to 128 KiB.
+`kind` distinguishes a full document from a desired patch. `version` comes
+from `desired.$version` for a snapshot and `$version` for a patch.
+`previous_version` is the last observed high-water mark.
+
+| `sequence` | Application action |
+| --- | --- |
+| `Snapshot` | Replace the baseline with the desired snapshot. |
+| `Next` | Apply the next consecutive patch. |
+| `Stale` | Ignore an old snapshot or a repeated or older patch. |
+| `Gap` | Stop incremental application and request a full twin. |
+
+A disconnect or invalid update invalidates the baseline. The SDK does not
+merge JSON or persist versions. `client.report(patch)` accepts a JSON object
+up to 128 KiB. Check `Event.Reported { id, status }` for the correlated
+backend status. Treat a 2xx result as success and inspect all others.
+
+## Shutdown
+
+Stop submitting work and poll until `pending() == 0` or the application's
+deadline expires. Call `azure_iot.close(move client)` exactly once. It returns
+a `CloseReport` with `unread` owned events, `unconfirmed` reservations
+(ID, operation and bytes) and an optional event decoding `error`. An
+unconfirmed send may have arrived. Destruction callbacks do not establish
+delivery. `azure_iot.close_quiet(move client)` deliberately discards the
+report and suits a deferred cleanup path. See the
+[black-box consumer](../tests/module/main.blood) for error paths and
+correlation across reconnects.
+
+## Public signatures
+
+The [SDK check](../tools/check_sdk.py) compares this listing with Blood's
+public signature map. Data fields and defaults are described above. To
+review an intentional change, inspect `dist/azure_iot.sig` and update the
+listing and behavior together.
+
+```text
+impl Eq for azure_iot.ConnectionReason
+impl Eq for azure_iot.Delivery
+impl Eq for azure_iot.Error
+impl Eq for azure_iot.Operation
+impl Eq for azure_iot.OperationId
+impl Eq for azure_iot.Pending
+impl Eq for azure_iot.Retry
+impl Eq for azure_iot.Sequence
+impl Eq for azure_iot.TwinKind
+impl Show for azure_iot.ConnectionReason
+impl Show for azure_iot.Delivery
+impl Show for azure_iot.Error
+impl Show for azure_iot.Operation
+impl Show for azure_iot.OperationId
+impl Show for azure_iot.Pending
+impl Show for azure_iot.Retry
+impl Show for azure_iot.Sequence
+impl Show for azure_iot.TwinKind
+pub bundle azure_iot.Edge
+pub enum azure_iot.ConnectionReason
+pub enum azure_iot.Delivery
+pub enum azure_iot.Error
+pub enum azure_iot.Event
+pub enum azure_iot.Operation
+pub enum azure_iot.Retry
+pub enum azure_iot.Sequence
+pub enum azure_iot.TwinKind
+pub fn azure_iot.ModuleClient.get_twin(mut client: ModuleClient) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.pending(client: ModuleClient) -> u64
+pub fn azure_iot.ModuleClient.pending_bytes(client: ModuleClient) -> u64
+pub fn azure_iot.ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.report(mut client: ModuleClient, patch: str) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.send(mut client: ModuleClient, message: Message) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.send_to_output(mut client: ModuleClient, output: str, message: Message) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.OperationId.number(id: OperationId) -> u64
+pub fn azure_iot.close(move client: ModuleClient) -> CloseReport needs { Edge }
+pub fn azure_iot.close_quiet(move client: ModuleClient) needs { Edge }
+pub fn azure_iot.from_environment(options: Options = Options {}) -> ModuleClient needs { Edge, std.sys.Env } fails { Error }
+pub linear struct azure_iot.ModuleClient
+pub struct azure_iot.CloseReport
+pub struct azure_iot.Message
+pub struct azure_iot.OperationId
+pub struct azure_iot.Options
+pub struct azure_iot.Pending
+pub struct azure_iot.Property
+pub struct azure_iot.TwinUpdate
+```

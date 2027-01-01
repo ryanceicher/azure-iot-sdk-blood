@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,7 +159,7 @@ def counts(result, expected, *keys):
     return all(type(result.get(key)) is int and result[key] == expected for key in keys)
 
 
-def verify_results(check, lint, tests):
+def verify_results(check, lint, tests, *, expected_tests=1):
     if check.get("ok") is not True or check.get("diagnostics") != []:
         raise ValueError("Blood check failed or produced diagnostics")
     if lint.get("findings") != [] or not counts(lint, 0, "count", "errors", "warnings", "advice"):
@@ -166,12 +167,23 @@ def verify_results(check, lint, tests):
     if (
         tests.get("ok") is not True
         or tests.get("target") != "x86_64-unknown-linux-gnu"
-        or not counts(tests, 1, "picked", "executed", "passed")
+        or type(expected_tests) is not int
+        or expected_tests < 1
+        or not counts(tests, expected_tests, "picked", "executed", "passed")
         or not counts(tests, 0, "cached", "failed", "skipped", "refused", "omitted", "exit_code")
     ):
-        raise ValueError(
-            "the generated Blood test must run exactly once without cached or skipped results"
-        )
+        raise ValueError("every Blood test must run exactly once without cached or skipped results")
+
+
+def build_env(home, cc):
+    return {
+        **COMPILER_ENV,
+        "HOME": str(home),
+        "PATH": str(cc.parent) + os.pathsep + os.environ["PATH"],
+        "BLOOD_CC": str(cc),
+        "BLOOD_THREADS": "1",
+        "BLOOD_NO_VERDICT_CACHE": "1",
+    }
 
 
 def smoke(exe, cc):
@@ -179,14 +191,7 @@ def smoke(exe, cc):
         work = Path(temp)
         project = work / "demo"
         binary = work / "app"
-        env = {
-            **COMPILER_ENV,
-            "HOME": temp,
-            "PATH": str(cc.parent) + os.pathsep + os.environ["PATH"],
-            "BLOOD_CC": str(cc),
-            "BLOOD_THREADS": "1",
-            "BLOOD_NO_VERDICT_CACHE": "1",
-        }
+        env = build_env(temp, cc)
         run([exe, "new", "demo"], cwd=work, env=env)
 
         def blood(*args):
@@ -215,10 +220,8 @@ def smoke(exe, cc):
         )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("setup", "doctor", "sync", "smoke"))
-    operation = parser.parse_args().operation
+@contextmanager
+def locked_toolchain():
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise ValueError("this toolchain check requires Linux AMD64")
     version = pin()
@@ -228,6 +231,23 @@ def main():
     # Serialize across separate Make invocations and linked worktrees.
     with (home / "azure-iot-sdk-blood.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield root, version
+
+
+def compiler(root, version):
+    exe = root / "blood"
+    found = run([exe, "--version"], cwd=ROOT, env={**COMPILER_ENV, "BLOOD_OFFLINE": "1"})
+    if not found.startswith(f"blood {version} "):
+        raise ValueError("compiler version differs from the workspace pin")
+    print(f"{found.strip()} at {exe}")
+    return exe, llvm()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("setup", "doctor", "sync", "smoke"))
+    operation = parser.parse_args().operation
+    with locked_toolchain() as (root, version):
         if operation == "setup":
             install(root, version)
             print(f"Verified Blood {version} at {root}")
@@ -237,12 +257,7 @@ def main():
         print(f"Official Blood skill {path / 'SKILL.md'}")
         if operation == "sync":
             return
-        exe = root / "blood"
-        found = run([exe, "--version"], cwd=ROOT, env={**COMPILER_ENV, "BLOOD_OFFLINE": "1"})
-        if not found.startswith(f"blood {version} "):
-            raise ValueError("compiler version differs from the workspace pin")
-        print(f"{found.strip()} at {exe}")
-        cc = llvm()
+        exe, cc = compiler(root, version)
         if operation == "smoke":
             smoke(exe, cc)
 

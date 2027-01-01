@@ -1,0 +1,62 @@
+namespace azure_iot
+
+/// Nonzero and unique for the life of this client.
+@derive(Copy, Eq, Show)
+pub struct OperationId { priv value: u64 }
+
+pub fn OperationId.number(id: OperationId) -> u64 { id.value }
+
+@derive(Copy, Eq, Show)
+pub enum Operation { Send, GetTwin, Report }
+
+@derive(Copy, Eq, Show)
+pub struct Pending {
+    pub id: OperationId,
+    pub operation: Operation,
+    pub bytes: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Delivery { Acknowledged, TimedOut, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum ConnectionReason {
+    Connected, TokenExpired, Disabled, BadCredentials, RetryExpired,
+    NoNetwork, CommunicationError, NoPingResponse, QuotaExceeded, Unknown,
+}
+
+priv fn reason(status: i32) -> ConnectionReason {
+    match status {
+        0 => .TokenExpired,
+        1 => .Disabled,
+        2 => .BadCredentials,
+        3 => .RetryExpired,
+        4 => .NoNetwork,
+        5 => .CommunicationError,
+        6 => .Connected,
+        7 => .NoPingResponse,
+        8 => .QuotaExceeded,
+        _ => .Unknown,
+    }
+}
+
+pub enum Event {
+    Connected,
+    Disconnected { reason: ConnectionReason },
+    Input { name: str, source_device: str, source_module: str, message: Message },
+    Delivery { id: OperationId, outcome: Delivery },
+    Twin { id: Option<OperationId>, update: TwinUpdate },
+    TwinFailed { id: Option<OperationId> },
+    Reported { id: OperationId, status: i32 },
+    /// Receive budget exhausted or an input could not be copied safely.
+    /// Close and reopen before accepting more work.
+    Overflow,
+}
+
+pub struct CloseReport {
+    /// Operations without an observed terminal result when the owner stopped.
+    pub unconfirmed: Vec<Pending>,
+    /// Results and inputs already copied by the final poll but not yet consumed.
+    pub unread: Vec<Event>,
+    pub error: Option<Error>,
+}

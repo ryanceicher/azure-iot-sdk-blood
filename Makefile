@@ -6,10 +6,13 @@ PYTHON ?= python3
 TOOLS := .venv/tools
 RUFF ?= $(TOOLS)/bin/ruff
 BLOOD_TOOL := $(PYTHON) -I -B -W error tools/blood_toolchain.py
+NATIVE_TOOL := $(PYTHON) -I -B -W error tools/native.py
+SDK_TOOL := $(PYTHON) -E -s -B -W error -u tools/check_sdk.py
 PUBLICATION := $(PYTHON) -E -s -B -W error tools/publication.py
 
 .PHONY: setup-worktree setup-blood sync-blood-skill doctor blood-check repository-check
 .PHONY: help setup-tools install-hooks check docs-check repo-check tool-tests tools-check
+.PHONY: setup-native native sdk-build sdk-check
 
 help:
 	@echo 'Requires Git 2.42+, Python 3.11+ with venv and GNU Make on Linux AMD64.'
@@ -19,12 +22,16 @@ help:
 	@echo 'make setup-blood  Install or verify the pinned Linux AMD64 release'
 	@echo 'make doctor       Inspect the compiler, skill, Clang and linker'
 	@echo 'make sync-blood-skill  Copy the verified official skill into this trusted worktree'
-	@echo 'make check        Check the repository and run the isolated Blood smoke test'
+	@echo 'make setup-native  Fetch and build the pinned Azure C SDK and adapter'
+	@echo 'make native       Rebuild the adapter against the private prefix'
+	@echo 'make sdk-build    Check, lint, test and build the release applications'
+	@echo 'make sdk-check    Also build a fresh Git consumer and run local Edge scenarios'
+	@echo 'make check        Check the repository, compiler, SDK and consumer'
 	@echo 'make blood-check  Verify the toolchain and run a generated release application'
 	@echo 'make repo-check   Check staged files only'
 	@echo 'make docs-check   Check staged links, issue forms and the PR template'
 
-setup-worktree: setup-tools setup-blood sync-blood-skill install-hooks doctor
+setup-worktree: setup-tools setup-blood sync-blood-skill setup-native install-hooks doctor
 
 setup-tools:
 	$(PYTHON) -m venv $(TOOLS)
@@ -46,7 +53,19 @@ doctor:
 blood-check:
 	$(BLOOD_TOOL) smoke
 
-check: repository-check blood-check
+setup-native:
+	$(NATIVE_TOOL) setup
+
+native:
+	$(NATIVE_TOOL) adapter
+
+sdk-build: native
+	$(SDK_TOOL) --build-only
+
+sdk-check: native
+	$(SDK_TOOL)
+
+check: repository-check blood-check sdk-check
 
 repository-check: repo-check docs-check tool-tests tools-check
 
