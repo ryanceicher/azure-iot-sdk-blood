@@ -21,7 +21,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check incoming commits against the receiving branch policy
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git rev-parse --verify "$BASE^{commit}" >/dev/null
+          if git cat-file -e "$BASE:tools/publication.py" 2>/dev/null; then
+            policy="$RUNNER_TEMP/policy"
+            mkdir -p "$policy/tools"
+            for file in .gitignore tools/repo.py tools/publication.py tools/gitleaks.toml; do
+              git cat-file blob "$BASE:$file" > "$policy/$file"
+            done
+            python3 -E -s -B -W error "$policy/tools/publication.py" setup
+            python3 -E -s -B -W error "$policy/tools/publication.py" history --tip "$TIP" --base "$BASE"
+          else
+            echo "The base predates the scanner. Checking the proposed policy below."
+          fi
       - name: Install pinned tooling
         run: make setup-tools
       - name: Check repository
-        run: make check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          make check
+          python3 -E -s -B -W error tools/publication.py history --tip "$TIP" --base "$BASE"

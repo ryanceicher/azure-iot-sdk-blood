@@ -33,3 +33,9 @@ __pycache__/
 .idea/
 .vscode/
 *.swp
+
+# Resolved Edge deployments may contain credentials
+deployment.json
+deployment.*.json
+!deployment.template.json
+!deployment.*.template.json

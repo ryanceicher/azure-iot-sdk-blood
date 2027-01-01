@@ -5,6 +5,7 @@
 PYTHON ?= python3
 TOOLS := .venv/tools
 RUFF ?= $(TOOLS)/bin/ruff
+PUBLICATION := $(PYTHON) -E -s -B -W error tools/publication.py
 
 .PHONY: help setup-tools check repo-check tool-tests tools-check
 
@@ -17,10 +18,12 @@ help:
 setup-tools:
 	$(PYTHON) -m venv $(TOOLS)
 	$(TOOLS)/bin/python -m pip install --only-binary=:all: --require-hashes -r tools/requirements-lint.txt
+	$(PUBLICATION) setup
 
 check: repo-check tool-tests tools-check
 
 repo-check:
+	$(PUBLICATION) index
 	$(PYTHON) -I -B -W error tools/repo.py
 
 tool-tests:
