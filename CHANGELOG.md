@@ -1,11 +1,12 @@
 # Release notes
 
-## v0.1.0 (unreleased)
+## v0.1.0
 
-Proposed first **source** release of `azure_iot`, an independent community
-SDK for Azure IoT Edge modules. There is no published tag, binary download
-or release approval yet. See the [first-run guide](docs/quickstart.md) for
-verification, installation and a loopback test without Azure.
+First **source** release of `azure_iot`, an independent community SDK for
+Azure IoT Edge modules. Prebuilt binaries are not shipped; verify and build
+from the signed source bundle or pinned Git revision. See the
+[first-run guide](docs/quickstart.md) for verification, installation and a
+loopback test without Azure.
 
 ### Scope
 

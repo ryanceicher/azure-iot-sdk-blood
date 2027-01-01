@@ -57,7 +57,8 @@ The sample has zero third-party dependencies. It tests the compiler only.
 The workspace includes [azure_iot](../lib/package.blood), the
 [filter](../examples/filter/package.blood), a
 [method receiver](../examples/methods/package.blood),
-[a caller](../examples/invoke/package.blood) and a
+[a caller](../examples/invoke/package.blood), a
+[long-running worker](../examples/worker/package.blood) and a
 [scenario application](../tests/module/package.blood).
 Run `make setup-native` once after installing the
 [native prerequisites](../CONTRIBUTING.md#trusted-setup). The setup downloads

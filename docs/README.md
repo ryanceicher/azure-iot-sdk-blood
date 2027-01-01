@@ -1,7 +1,7 @@
 # Documentation
 
 Start with the [first-run guide](quickstart.md) and
-[unreleased v0.1.0 notes](../CHANGELOG.md). The target is a Linux AMD64
+[v0.1.0 release notes](../CHANGELOG.md). The target is a Linux AMD64
 module on IoT Edge 1.6 with Blood 0.0.30. Local tests use disposable peers.
 A [separate Edge Hub 1.6.8 VM exercise](../README.md#try-the-local-module)
 observed inbound and outbound methods. Cloud ingestion remains unverified.

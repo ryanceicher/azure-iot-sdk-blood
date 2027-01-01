@@ -7,7 +7,7 @@ Edge runtime, route, device or Azure account participates in these checks.
 
 ## v0.1.0 support contract
 
-This is the proposed contract for the **unreleased** [azure_iot 0.1.0](../lib/package.blood)
+This is the support contract for the [azure_iot 0.1.0](../lib/package.blood)
 source package. The [public Blood signatures](client.md#public-signatures) and
 documented behavior define its API. The C entry points, native data layout,
 test peers and examples are implementation details.

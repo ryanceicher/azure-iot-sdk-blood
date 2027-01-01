@@ -1,12 +1,12 @@
 # First run with azure_iot 0.1.0
 
-**Unreleased.** There is no v0.1.0 download or authorized signing key yet.
-To try the proposed API now, use a reviewed public development commit that
-contains the [installer](../tools/install_adapter.py) and start at
-[Build your first module](#build-your-first-module). You need no Azure
-account, device credentials, cloud connection or Edge installation.
+Once v0.1.0 is published, use the signed source bundle from
+[Releases](https://github.com/ryanceicher/azure-iot-sdk-blood/releases), or
+install a reviewed full commit directly with the
+[installer](../tools/install_adapter.py). You need no Azure account, device
+credentials, cloud connection or Edge installation.
 
-## Verify a future release
+## Verify a release
 
 Start at the [project releases](https://github.com/ryanceicher/azure-iot-sdk-blood/releases).
 Require an approved v0.1.0 entry with the full reviewed commit. Obtain
@@ -105,10 +105,9 @@ for suspected vulnerabilities.
 
 ## Keep running
 
-Study the [long-running worker](https://github.com/ryanceicher/azure-iot-sdk-blood/blob/90a563fa59f01f9035dca38656c1bae1d39e8775/examples/worker/README.md)
+Study the [long-running worker](../examples/worker/README.md)
 for polling, backpressure and shutdown. For optional deployment, start
-with the [module image](https://github.com/ryanceicher/azure-iot-sdk-blood/blob/72213070f277f49e65866d74918783fef40e10c6/docs/container.md)
-and [isolated gateway procedure](https://github.com/ryanceicher/azure-iot-sdk-blood/blob/d74f3813d3ab0e0307a4573e72fddcce38478458/docs/acceptance.md).
-These links identify the tested development examples. Use one consistent
-revision when building. Read the [client guide](client.md) and
+with the [module image](container.md)
+and [isolated gateway procedure](acceptance.md).
+Use one consistent revision when building. Read the [client guide](client.md) and
 [delivery limits](compatibility.md) before relying on the results.
