@@ -5,6 +5,7 @@ Linux AMD64. Repository infrastructure is being established. No SDK behavior
 or live Azure compatibility is claimed.
 
 - [Set up a trusted worktree](../CONTRIBUTING.md#trusted-setup)
+- [Verify the Blood toolchain](toolchain.md)
 - [Check a change](../CONTRIBUTING.md#check-a-change)
 - [Prepare a pull request](../CONTRIBUTING.md#pull-requests)
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
