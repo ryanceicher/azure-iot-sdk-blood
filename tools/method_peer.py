@@ -53,7 +53,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         require(self.path == f"/twins/{target}/methods?api-version=2020-09-30", "wrong path")
         require(name not in server.seen, "unexpected method retry")
         server.seen.add(name)
-        response, connect = (30, 0) if name == "slow" else (7, 2)
+        response, connect = (30, 0) if name in ("slow", "probe") else (7, 2)
         require(request["responseTimeoutInSeconds"] == response, "wrong response timeout")
         require(request["connectTimeoutInSeconds"] == connect, "wrong connect timeout")
         if name == "echo":
@@ -64,6 +64,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 200,
                 '{"status":200,"payload":{"values":[null, "☀", 12345678901234567890]}}'.encode(),
             )
+        elif name == "probe":
+            require(request["payload"] == {}, "wrong example payload")
+            self.reply(200, b'{"status":200,"payload":null}')
+            server.accepted.set()
         elif name == "read":
             require(request["payload"] == {}, "wrong device payload")
             self.reply(200, b'{"status":404,"payload":null}')
@@ -101,8 +105,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
-def gateway(lab, fault=None):
-    with Gateway((HOST, 0), Handler) as server:
+def gateway(lab, fault=None, *, port=0):
+    with Gateway((HOST, port), Handler) as server:
         server.attempts = server.requests = 0
         server.bad_tls = fault in ("trust", "hostname")
         server.context = lab.tls
