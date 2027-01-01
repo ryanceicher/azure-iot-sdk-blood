@@ -153,3 +153,30 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(execute.call_count, 2)
             self.assertEqual(json.loads(output.getvalue())["status"], "interrupted")
         self.assertIs(signal.getsignal(signal.SIGINT), original)
+
+    def test_cancel_during_start_prevents_the_next_engine_command(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(sig=sig):
+                report = {"phase": "normal", "images": {"acceptance": {"id": "candidate"}}}
+                lab = RoutingLab(Path(tmp), report)
+                lab.containers["upstream"] = "peer"
+
+                def cancelled_start(*args, sig=sig, **kwargs):
+                    signal.raise_signal(sig)
+                    return "filter-id"
+
+                with (
+                    check_routing.handling_interrupts(lab.cancel),
+                    patch("check_acceptance.podman", side_effect=cancelled_start),
+                    patch.object(
+                        check_routing,
+                        "podman",
+                        side_effect=AssertionError(
+                            "check for cancellation after container startup before launching a probe"
+                        ),
+                    ) as commands,
+                ):
+                    with self.assertRaises(InterruptedError):
+                        lab.probes()
+                    self.assertEqual(lab.containers["filter"], "filter-id")
+                    commands.assert_not_called()

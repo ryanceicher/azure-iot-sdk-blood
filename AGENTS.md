@@ -35,6 +35,7 @@ The initial development target is Linux AMD64.
 | Staged paths and text | [Index check](tools/repo.py) and [partial staging tests](tests/test_repo.py) |
 | Secrets, generated files and staged policy isolation | [Publication check](tools/publication.py), [regressions](tests/test_publication.py) and [CI](.github/workflows/ci.yml) |
 | Docs, issue forms and PR format | `make docs-check` and [offline evidence parser](tools/pr_gate.py) |
+| Edge lab interruption and routing evidence | [Lab lifecycle](tools/check_acceptance.py) and [routing controls](tests/test_routing.py) |
 | Current PR description, reviewed head and linked issue | [PR evidence workflow](.github/workflows/pr-evidence.yml) and [event tests](tests/test_pr_workflow.py) |
 | Compiler, resources, skill and release smoke test | [Toolchain checks](tools/blood_toolchain.py) and `make blood-check` |
 | Module API, Git consumer and local delivery evidence | [SDK check](tools/check_sdk.py), [compatibility inventory](docs/compatibility.md) and [verification skill](.agents/skills/verify-azure-iot-sdk-blood/SKILL.md) |

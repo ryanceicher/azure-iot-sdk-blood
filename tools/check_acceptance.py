@@ -301,6 +301,7 @@ class Laboratory:
             self.report["images"][target]["id"],
             *args,
         )
+        self.checkpoint()
 
     def version(self, role):
         data = json.loads(podman("exec", self.containers[role], "cat", "/app/versionInfo.json"))
