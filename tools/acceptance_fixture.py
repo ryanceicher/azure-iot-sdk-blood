@@ -287,6 +287,7 @@ def main():
     for module in ("$edgeAgent", "relay", "probe"):
         directory = CONTROL / module.lstrip("$")
         directory.mkdir()
+        directory.chmod(0o755)
         path = directory / "work.sock"
         server = socketserver.ThreadingUnixStreamServer(str(path), Workload)
         server.module = module

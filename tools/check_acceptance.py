@@ -58,7 +58,35 @@ def inspect(ref, *, digest=None, head=None):
     return {"id": data["Id"], "digest": data["Digest"]}
 
 
-def build(root, head):
+def build_target(command, checkpoint):
+    # Reap the build client on interruption, including SIGTERM sent only to this process.
+    deadline = time.monotonic() + 2400
+    with subprocess.Popen(
+        command,
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as child:
+        try:
+            while child.poll() is None:
+                checkpoint()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                time.sleep(0.2)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        checkpoint()
+        require(child.returncode == 0, "image build failed")
+
+
+def build(root, head, checkpoint):
     # No caller-provided module tag, checkout bind mount or untracked context.
     source = root / "source"
     source.mkdir()
@@ -67,18 +95,24 @@ def build(root, head):
     run("tar", "-xf", archive, "-C", source)
     result = {}
     for target in ("peer", "module", "acceptance"):
+        checkpoint()
         iid = root / target
-        podman(
-            "build",
-            "--layers",
-            "--target",
-            target,
-            "--label",
-            f"{REVISION}={head}",
-            "--iidfile",
-            iid,
-            source,
-            timeout=2400,
+        build_target(
+            [
+                "podman",
+                "--remote=false",
+                "build",
+                "--force-rm",
+                "--layers",
+                "--target",
+                target,
+                "--label",
+                f"{REVISION}={head}",
+                "--iidfile",
+                iid,
+                source,
+            ],
+            checkpoint,
         )
         result[target] = inspect(iid.read_text().strip(), head=head)
     return result
@@ -133,7 +167,9 @@ def generate(root):
         )
     (fixture / "ca.key").unlink()
     # Hub drops privileges during startup. Its mount contains its own credentials only.
-    (hub / "hub.key").chmod(0o644)
+    hub.chmod(0o755)
+    for file in ("hub.key", "hub.pem", "ca.pem"):
+        (hub / file).chmod(0o644)
     names = [*DEVICES, *("board/" + module for module in MODULES)]
     keys = {name: base64.b64encode(secrets.token_bytes(32)).decode() for name in names}
     (fixture / "keys").write_text(json.dumps(keys))
@@ -208,12 +244,34 @@ class Laboratory:
         return podman(*command, "--filter", "label=" + self.label, "--format", "{{.ID}}").split()
 
     def cleanup(self):
-        for cid in self.owned():
-            podman("rm", "--force", "--time", "1", cid)
-        for nid in self.owned(network=True):
-            podman("network", "rm", nid)
-        require(not self.owned() and not self.owned(network=True), "incomplete cleanup")
+        # Attempt every independent removal, even if another resource disappeared.
+        self.report["restored_empty_lab"] = False
+        for network, action in (
+            (False, ("rm", "--force", "--time", "1")),
+            (True, ("network", "rm")),
+        ):
+            try:
+                resources = self.owned(network)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            for resource in resources:
+                try:
+                    podman(*action, resource)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+        containers, networks = self.owned(), self.owned(network=True)
+        require(not containers and not networks, "incomplete cleanup")
         self.report["restored_empty_lab"] = True
+
+    def restart_hub(self):
+        cid = self.containers[HUB]
+        inspect_started = ("inspect", "--format", "{{.State.StartedAt}}", cid)
+        before = podman(*inspect_started)
+        (self.control / "restart").touch()
+        podman("restart", "--time", "1", cid)
+        after = podman(*inspect_started)
+        require(before and after and before != after, "gateway did not restart")
+        self.report["hub_process_restarted"] = True
 
     def start(self, role, target, options, env=None, args=()):
         self.checkpoint()
@@ -336,8 +394,7 @@ class Laboratory:
         for stage in ("initial", "after_restart"):
             self.report["stage"] = stage
             if previous:
-                (self.control / "restart").touch()
-                podman("restart", "--time", "1", self.containers[HUB])
+                self.restart_hub()
             self.checkpoint()
             outcome = json.loads(
                 podman(
@@ -401,13 +458,14 @@ def execute(report, interrupt):
     }
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        report["stage"] = "build"
-        report["images"].update(build(root, head))
         lab = Laboratory(root, report)
         require(not lab.owned() and not lab.owned(network=True), "lab collision")
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lab.cancel)
         try:
+            report["stage"] = "build"
+            report["images"].update(build(root, head, lab.checkpoint))
+            lab.checkpoint()
             report["stage"] = "network"
             lab.launch()
             if interrupt:

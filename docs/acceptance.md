@@ -42,6 +42,8 @@ Record the SHA, runtime and candidate digests for each pass.
 
 Expect `status` to be `passed`, both runtime versions and build commits,
 Agent plan status 200 and the following two completed rounds.
+The Hub container ID stays the same. Its process start time must change
+for `hub_process_restarted` to be true.
 
 | Observation | Initial | After restarting the same Hub |
 | --- | --- | --- |
@@ -80,8 +82,9 @@ random ownership label are removed. The runner checks that both sets are
 empty. Expect `restored_empty_lab` to be true on both runs. The second
 command sends a real SIGTERM after the Agent plan and must report
 `interrupted` with no traffic rounds. SIGINT and SIGTERM during a lab run
-take effect after the current bounded engine command returns. Builds and
-local image layers can stay cached.
+stop and reap a running image builder. During deployment they take
+effect after the current bounded engine command returns. Local image
+layers can stay cached.
 
 Treat any other exit or missing evidence as a failed run. Check the stage,
 local image pins, rootless networking and subnet availability. After a

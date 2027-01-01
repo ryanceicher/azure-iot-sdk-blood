@@ -1,6 +1,8 @@
 """Offline guards for the opt-in Edge laboratory. No engine, sockets or cloud."""
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,6 +108,65 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(calls[1][-1], cid)
             self.assertEqual(calls[3], ("network", "rm", nid))
             self.assertTrue(report["restored_empty_lab"])
-            pod.side_effect = ["", "", cid]
+            pod.side_effect = ["", "", cid, ""]
             with self.assertRaises(ValueError):
                 lab.cleanup()
+
+    def test_cleanup_continues_after_failed_removal(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(check, "podman") as pod:
+            lab = check.Laboratory(Path(folder), {})
+            pod.side_effect = [
+                "first second",
+                subprocess.CalledProcessError(1, "rm"),
+                "",
+                "network-id",
+                "",
+                "first",
+                "",
+            ]
+            with self.assertRaises(ValueError):
+                lab.cleanup()
+            self.assertFalse(lab.report["restored_empty_lab"])
+            self.assertEqual(pod.call_args_list[2].args[-1], "second")
+            self.assertEqual(pod.call_args_list[4].args, ("network", "rm", "network-id"))
+            self.assertEqual(pod.call_count, 7)
+
+    def test_private_mount_traversal_with_restrictive_umask(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mask = os.umask(0o077)
+            try:
+                check.generate(root)
+            finally:
+                os.umask(mask)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((root / "hub").stat().st_mode & 0o777, 0o755)
+            for file in ("hub.pem", "hub.key", "ca.pem"):
+                self.assertEqual((root / "hub" / file).stat().st_mode & 0o777, 0o644)
+
+    def test_interruption_reaps_an_active_build_and_prevents_next_target(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(check, "run"),
+            patch.object(check.subprocess, "Popen") as popen,
+        ):
+            lab = check.Laboratory(Path(folder), {})
+            child = popen.return_value.__enter__.return_value
+            child.poll.return_value = None
+            with (
+                patch.object(check.time, "sleep", side_effect=lab.cancel),
+                self.assertRaises(InterruptedError),
+            ):
+                check.build(lab.root, "a" * 40, lab.checkpoint)
+            popen.assert_called_once()
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
+
+    def test_reconnect_alone_cannot_prove_a_new_gateway_process(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(check, "podman") as pod:
+            lab = check.Laboratory(Path(folder), {})
+            lab.containers[check.HUB] = "hub-id"
+            pod.side_effect = ["same", "", "same"]
+            with self.assertRaises(ValueError):
+                lab.restart_hub()
+            self.assertNotIn("hub_process_restarted", lab.report)
