@@ -100,6 +100,34 @@ priv fn forward(mut client: azure_iot.ModuleClient, mut state: State, move messa
     state.last_report = false
 }
 
+// Every terminal result goes through the same path, including results
+// already queued when an error or the drain deadline ends the poll loop.
+priv fn record(event: azure_iot.Event) needs { std.sys.Stdio } {
+    match event {
+        .Twin { id: .Some(read), update } => {
+            let n = read.number()
+            if update.sequence == .Stale { std.sys.Stdio.eprintln("Read $n stale") }
+            else { std.sys.Stdio.eprintln("Read $n completed") }
+        },
+        .TwinFailed { id: .Some(read) } => {
+            let n = read.number()
+            std.sys.Stdio.eprintln("Read $n failed")
+        },
+        .TwinFailed { id: .None } => std.sys.Stdio.eprintln("Unsolicited twin failed"),
+        .Reported { id, status } => {
+            let n = id.number()
+            if status >= 200 && status < 300 { std.sys.Stdio.eprintln("Report $n confirmed") }
+            else { std.sys.Stdio.eprintln("Report $n rejected, status $status") }
+        },
+        .Delivery { id, outcome } => {
+            let n = id.number()
+            if outcome == .Acknowledged { std.sys.Stdio.eprintln("Send $n acknowledged") }
+            else { std.sys.Stdio.eprintln("Send $n ended: $outcome") }
+        },
+        _ => {},
+    }
+}
+
 priv fn serve(mut client: azure_iot.ModuleClient) -> bool
     needs { azure_iot.Edge, std.sys.Clock, std.sys.Stdio } fails { azure_iot.Error } {
     let timer = std.time.Timer.start()
@@ -115,6 +143,7 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
             std.time.sleep(std.time.millis(5))
             continue
         }
+        record(event)
         match move event {
             .Connected => { state.connected = true },
             .Disconnected { .. } => {
@@ -131,14 +160,8 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
                 if state.stop_ms.is_none() { apply(mut state, update) }
             },
             .Reported { id, status } => {
-                if state.reporting != .Some(id) { return false }
-                let n = id.number()
-                if status < 200 || status >= 300 {
-                    std.sys.Stdio.eprintln("Report $n rejected, status $status")
-                    return false
-                }
+                if state.reporting != .Some(id) || status < 200 || status >= 300 { return false }
                 state.reporting = .None
-                std.sys.Stdio.eprintln("Report $n confirmed")
             },
             .Input { name, message, .. } if state.stop_ms.is_none() => {
                 if name == "stop" {
@@ -150,26 +173,11 @@ priv fn serve(mut client: azure_iot.ModuleClient) -> bool
                 }
             },
             .Delivery { id, outcome } => {
-                if state.sending != .Some(id) { return false }
-                let n = id.number()
-                if outcome != .Acknowledged {
-                    std.sys.Stdio.eprintln("Send $n ended: $outcome")
-                    return false
-                }
+                if state.sending != .Some(id) || outcome != .Acknowledged { return false }
                 state.sending = .None
-                std.sys.Stdio.eprintln("Send $n acknowledged")
             },
             .Overflow => fail .ReopenRequired,
-            .TwinFailed { id } => {
-                if id is .Some(read) {
-                    if state.reading != id { return false }
-                    let n = read.number()
-                    std.sys.Stdio.eprintln("Read $n failed")
-                } else {
-                    std.sys.Stdio.eprintln("Unsolicited twin failed")
-                }
-                return false
-            },
+            .TwinFailed { .. } => return false,
             _ => {},
         }
     }
@@ -191,6 +199,7 @@ pub fn main() -> u8 {
             },
         }
         let report = azure_iot.close(move client)
+        for event in report.unread { record(event) }
         for entry in report.unconfirmed {
             let n = entry.id.number()
             std.sys.Stdio.eprintln("Unconfirmed $n")

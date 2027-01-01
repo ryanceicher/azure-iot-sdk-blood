@@ -361,6 +361,31 @@ def worker(lab, app, mode):
             return
         twin_request(peer, REPORT, 204, b"", b'{"threshold":10}')
         require({DESIRED + "#", INPUTS} <= peer.subscriptions, "missing worker subscriptions")
+        if mode in ("unread", "unconfirmed"):
+            peer.input(b"A", SOURCE)
+            mid = output(peer, b"A", {"$.on": "output1"})
+            with peer.together():
+                peer.input(b"B", SOURCE, mid=8)
+                peer.input(b"stop", SOURCE, name="stop", mid=9)
+                peer.publish(DESIRED + "?$version=2", b"{}")
+                if mode == "unread":
+                    peer.ack(mid)
+            terminal = (
+                b"Send 2 acknowledged\nStopped early, unread 1\n"
+                if mode == "unread"
+                else b"Unconfirmed 2\nStopped early, unread 0\n"
+            )
+            out, err = child.communicate(timeout=5)
+            require(
+                child.returncode == 2
+                and not out
+                and err
+                == b"Applied 10\nReport 1 confirmed\nDeferred input\nDropped deferred input\n"
+                b"Draining\nUnsolicited twin failed\n"
+                + terminal,
+                "report every operation ID and outcome from poll and close, including unread results",
+            )
+            return
         patch(2, 20)
         twin_request(peer, REPORT, 204, b"", b'{"threshold":20}')
         patch(2, 1)
@@ -377,6 +402,15 @@ def worker(lab, app, mode):
         peer.ack(mid)
         peer.ack(output(peer, bytes([31]), props))
         patch(5, 1)
+        if mode == "stale-read":
+            twin_request(peer, GET, 200, b'{"desired":{"$version":4,"threshold":1}}')
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 stale\nStopped early, unread 0\n",
+            )
+            return
         if mode == "read-error":
             twin_request(peer, GET, 500, b"{}")
             finish(
@@ -395,7 +429,7 @@ def worker(lab, app, mode):
         peer.input(b"stop", SOURCE, name="stop", mid=12)
         expect(
             b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
-            b"Applied 40\nReport 6 confirmed\nDraining\n"
+            b"Read 5 completed\nApplied 40\nReport 6 confirmed\nDraining\n"
         )
         while len(peer.acks) < 6:
             require(peer.receive() is None, "submitted after stop")
@@ -679,7 +713,7 @@ SCENARIOS = {
     "twins": (twins, "exercise"),
     **{
         "worker-" + mode: (lambda lab, app, mode=mode: worker(lab, app, mode), "worker")
-        for mode in ("drain", "force", "fair", "read-error")
+        for mode in ("drain", "force", "fair", "read-error", "unread", "unconfirmed", "stale-read")
     },
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),
@@ -760,10 +794,10 @@ def verify(binaries, scenarios):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
     parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
-    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
     parser.add_argument("--case", action="append", choices=SCENARIOS)
     args = parser.parse_args()
     verify(

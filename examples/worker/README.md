@@ -7,7 +7,8 @@ following against disposable local peers.
 
 ```sh
 make sdk-build
-python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force --case worker-fair --case worker-read-error
+python3 -E -s -B tools/verify_edge.py --case worker-drain --case worker-force --case worker-fair --case worker-read-error \
+  --case worker-unread --case worker-unconfirmed --case worker-stale-read
 ```
 
 The two shutdown cases build on the same sequence. The peer serves a full desired
@@ -51,6 +52,14 @@ from the worker. In the second it withholds that acknowledgment. Expect
 `Unconfirmed 7` and exit 2. The verifier checks these diagnostics and
 prints a pass for each scenario. An unconfirmed ID may already have been
 delivered. Blindly retrying it can create duplicates.
+
+An error can leave a result in `close().unread`. The example records each
+terminal outcome from both poll and close. The `worker-unread` replay sends
+a stop, invalid twin and PUBACK together. Send 2 is acknowledged even
+though the worker exits early. The `worker-unconfirmed` control leaves out
+the PUBACK, so ID 2 is uncertain. The `worker-stale-read` case identifies
+the recovery read that returned obsolete state. These cases log operation
+IDs, status and counts without logging message bodies or twin documents.
 
 In the [module image](../../docs/container.md) select `/opt/module/worker`.
 Send the control input before asking the container runtime to terminate.

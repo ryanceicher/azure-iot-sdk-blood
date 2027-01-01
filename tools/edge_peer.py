@@ -217,6 +217,7 @@ def remaining(n):
 class Peer:
     def __init__(self, sock):
         self.sock = sock
+        self.batch = None
         self.subscriptions = set()
         self.acks = []
         self.stats = {
@@ -277,10 +278,28 @@ class Peer:
             rest = rest[1:]
         self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
 
+    @contextlib.contextmanager
+    def together(self):
+        # Deliver several packets in a single TLS write so one work step can
+        # queue the stop request, an error and an operation completion.
+        require(self.batch is None, "nested packet batch")
+        self.batch = bytearray()
+        try:
+            yield
+            self.sock.sendall(self.batch)
+        finally:
+            self.batch = None
+
+    def emit(self, data):
+        if self.batch is None:
+            self.sock.sendall(data)
+        else:
+            self.batch.extend(data)
+
     def publish(self, topic, body, mid=0):
         raw = topic.encode()
         data = struct.pack(">H", len(raw)) + raw + (struct.pack(">H", mid) if mid else b"") + body
-        self.sock.sendall(bytes([50 if mid else 48]) + remaining(len(data)) + data)
+        self.emit(bytes([50 if mid else 48]) + remaining(len(data)) + data)
 
     def input(self, body, properties, name="input1", mid=7):
         require(INPUTS in self.subscriptions, "input subscription missing")
@@ -289,7 +308,7 @@ class Peer:
 
     def ack(self, mid):
         require(mid != 0, "expected a QoS 1 publish")
-        self.sock.sendall(b"\x40\x02" + struct.pack(">H", mid))
+        self.emit(b"\x40\x02" + struct.pack(">H", mid))
         self.stats["pubacks_from_peer"].append(mid)
 
     def receive(self):
