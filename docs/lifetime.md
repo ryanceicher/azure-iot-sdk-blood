@@ -14,8 +14,9 @@ The [driver](../tools/check_lifetime.py) builds a temporary archive and
 links the [Blood exercise](../tests/module/lifetime.blood) with
 `--dev --opt 2 --asan --frozen`. This optimized sanitizer profile avoids
 the release linker's identical code folding, which emits warnings on the
-Ubuntu 24.04 compiler-rt archive. Any build diagnostics still fail this
-check. The separate `make check` gate builds the normal release examples.
+Ubuntu 24.04 compiler-rt archive. The Blood build fails on any stderr.
+The C adapter build uses `-Werror` and checks the compiler exit status.
+The separate `make check` gate builds the normal release examples.
 Both C adapter sources use address and undefined behavior instrumentation
 with no recovery. Leak detection runs at process exit. The existing Azure C
 archives and system libraries retain their normal build flags. The
