@@ -1,0 +1,32 @@
+.NOTPARALLEL:
+.DELETE_ON_ERROR:
+.DEFAULT_GOAL := help
+
+PYTHON ?= python3
+TOOLS := .venv/tools
+RUFF ?= $(TOOLS)/bin/ruff
+
+.PHONY: help setup-tools check repo-check tool-tests tools-check
+
+help:
+	@echo 'Requires Git 2.42+, Python 3.11+ with venv and GNU Make on Linux AMD64.'
+	@echo 'make setup-tools  Install pinned tooling in $(TOOLS)'
+	@echo 'make check        Check the Git index, run tooling tests and verify Python style'
+	@echo 'make repo-check   Check staged files only'
+
+setup-tools:
+	$(PYTHON) -m venv $(TOOLS)
+	$(TOOLS)/bin/python -m pip install --only-binary=:all: --require-hashes -r tools/requirements-lint.txt
+
+check: repo-check tool-tests tools-check
+
+repo-check:
+	$(PYTHON) -I -B -W error tools/repo.py
+
+tool-tests:
+	$(PYTHON) -I -B -W error -m unittest discover -s tests
+
+tools-check:
+	@command -v "$(RUFF)" >/dev/null || { echo 'Run make setup-tools to install Ruff.' >&2; exit 1; }
+	$(RUFF) check tools tests
+	$(RUFF) format --check tools tests

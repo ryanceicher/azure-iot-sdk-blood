@@ -1,0 +1,35 @@
+# Local build products, downloads and reports
+.blood/
+.b2-link-*/
+build/
+/dist/
+*.a
+*.o
+*.so
+*.so.*
+*.log
+/core
+/core.[0-9]*
+
+# Local credentials and deployment output
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.p7b
+*.crt
+*.cer
+/deployment/generated/
+
+# Toolchain skill, caches and editor state
+/.agents/skills/blood/
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.idea/
+.vscode/
+*.swp
