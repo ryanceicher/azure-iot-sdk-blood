@@ -1,6 +1,7 @@
 """Check synthetic MQTT renewal and MQTT/HTTPS trust rotation, optionally in real time."""
 
 import argparse
+import base64
 import json
 import signal
 import ssl
@@ -55,6 +56,10 @@ def renew(lab, real):
             require(lab.workload.sign_requests == 1, "unexpected initial signing count")
             initial = lab.workload.signatures.copy()
             lab.workload.signatures.clear()
+            # A fresh timestamp combined with the original digest must fail too.
+            lab.workload.digest = base64.b64encode(
+                b"renewed synthetic value".ljust(32, b".")
+            ).decode()
             # Sign #1 succeeded. Fail #2 once before allowing sign #3.
             lab.workload.fail_first_signs = 2
             if real:
