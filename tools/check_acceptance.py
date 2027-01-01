@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from acceptance_fixture import AGENT, DEVICES, HUB, MODULES, VERSION, image
@@ -438,6 +439,14 @@ def validate(outcome, previous):
     return sessions
 
 
+@contextmanager
+def handling_interrupts(handler):
+    with ExitStack() as restore:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            restore.callback(signal.signal, sig, signal.signal(sig, handler))
+        yield
+
+
 def execute(report, interrupt, lab_type=Laboratory):
     report["stage"] = "preflight"
     require(platform.system() == "Linux" and platform.machine() == "x86_64", "wrong host")
@@ -463,22 +472,21 @@ def execute(report, interrupt, lab_type=Laboratory):
         root = Path(directory)
         lab = lab_type(root, report)
         require(not lab.owned() and not lab.owned(network=True), "lab collision")
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, lab.cancel)
-        try:
-            report["stage"] = "build"
-            report["images"].update(build(root, head, lab.checkpoint))
+        with handling_interrupts(lab.cancel):
+            try:
+                report["stage"] = "build"
+                report["images"].update(build(root, head, lab.checkpoint))
+                lab.checkpoint()
+                report["stage"] = "network"
+                lab.launch()
+                if interrupt:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                lab.checkpoint()
+                lab.probes()
+            finally:
+                lab.cleanup()
             lab.checkpoint()
-            report["stage"] = "network"
-            lab.launch()
-            if interrupt:
-                os.kill(os.getpid(), signal.SIGTERM)
-            lab.checkpoint()
-            lab.probes()
-        finally:
-            lab.cleanup()
-        lab.checkpoint()
-        report["stage"] = "complete"
+            report["stage"] = "complete"
 
 
 def main():

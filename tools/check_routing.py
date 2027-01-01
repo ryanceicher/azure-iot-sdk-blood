@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 
-from check_acceptance import Laboratory, execute, module_env, podman
+from check_acceptance import Laboratory, execute, handling_interrupts, module_env, podman
 from edge_peer import require
 from routing_probe import CASES, account
 
@@ -46,6 +46,10 @@ class RoutingLab(Laboratory):
         self.report["result"] = account(self.report["phase"], json.loads(raw))
 
 
+def between_labs(*_):
+    raise InterruptedError
+
+
 def main():
     report = {
         "status": "failed",
@@ -53,12 +57,13 @@ def main():
         "runs": [],
     }
     try:
-        for phase in PHASES:
-            run = {"phase": phase, "restored_empty_lab": False}
-            report["runs"].append(run)
-            execute(run, False, RoutingLab)
-            for field in ("head", "images", "edgeHub", "edgeAgent"):
-                require(run[field] == report["runs"][0][field], "candidate changed")
+        with handling_interrupts(between_labs):
+            for phase in PHASES:
+                run = {"phase": phase, "restored_empty_lab": False}
+                report["runs"].append(run)
+                execute(run, False, RoutingLab)
+                for field in ("head", "images", "edgeHub", "edgeAgent"):
+                    require(run[field] == report["runs"][0][field], "candidate changed")
         report["status"] = "passed"
         return 0
     except InterruptedError:

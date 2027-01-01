@@ -35,6 +35,7 @@ and start again when it reopens. The source sends each ID once.
 | Normal | 1 | Default send, output PUBACK and sink input `plain` |
 | Normal | 2 | Named send on `output1`, output PUBACK and sink input `named` |
 | Normal | 3 | Accepted by the filter, deliberately withheld before sending, no sink receipt |
+| Normal | 9 | Hold the accepted input in memory until overflow and deliver it through the reopened client |
 | Normal | 4 | Oversized for the first handle, overflow and reopen, record any subsequent delivery |
 | Normal | 5 | New input after reopen, output PUBACK and sink receipt |
 | Missing route | 7 | Working default path to the same sink |
@@ -62,10 +63,12 @@ sink receipt are four different observations. None confirms cloud ingestion.
 ID 4 has a 1,200-byte body. It is the only new stimulus while the
 512-byte receive budget is exhausted. The SDK does not expose the
 refused body. The test infers its ID from the controlled sequence.
+Immediately before sending ID 4, the observer requires the first handle,
+settled IDs 1 and 2, and accepted ID 9 held without an output submission.
 The filter drains events up to overflow, requires `ReopenRequired`,
 checks close for unread and unconfirmed work, and reopens with a
-16,384-byte budget. It can then accept a retry of ID 4 and the fresh
-ID 5. An observed run received both. Do not assume a retry, its timing
+16,384-byte budget. ID 9 must now get both a PUBACK and a sink receipt.
+It can then accept a retry of ID 4 and the fresh ID 5. An observed run received both. Do not assume a retry, its timing
 or exactly-once delivery. The report separates an acceptance after
 initial refusal from repeated accepted IDs and duplicate sink receipts.
 Use application IDs and durable storage if recovery requires them.

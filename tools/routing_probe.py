@@ -13,7 +13,7 @@ from edge_peer import require
 
 INPUT = "devices/board/modules/sink/inputs/"
 OUTPUT = "devices/board/modules/source/messages/events/"
-CASES = {"normal": (1, 2, 3, 4, 5), "missing_route": (7, 6), "restored": (8,)}
+CASES = {"normal": (1, 2, 3, 9, 4, 5), "missing_route": (7, 6), "restored": (8,)}
 WINDOW = 3
 
 
@@ -60,9 +60,22 @@ def receive(sink, received, seconds):
 
 
 def reached(ledger, key):
+    if key == 9:
+        return 9 in ledger["deferred"]
     if key == 4:
-        return ledger["reopened"]
+        return ledger["reopened"] and 9 in ledger["acknowledged"]
     return key in ledger["withheld" if key == 3 else "acknowledged"]
+
+
+def check_before(state):
+    require(
+        state["reopened"] is False
+        and state["accepted"] == [1, 2, 3, 9]
+        and state["queued"] == state["acknowledged"] == [1, 2]
+        and state["deferred"] == [9]
+        and not state["drained"],
+        "wrong pre-overflow state",
+    )
 
 
 def run(phase):
@@ -77,6 +90,10 @@ def run(phase):
             for key in CASES[phase]:
                 props = {**properties(key), "$.on": "out"}
                 topic = OUTPUT + urlencode(props, quote_via=quote)
+                if key == 4:
+                    before = ready("filter", "ledger", lambda state: isinstance(state, dict))
+                    check_before(before)
+                    results["before"] = before
                 started = time.monotonic()
                 source.publish(topic, payload(key), key)
                 require(source.packet() == (64, key.to_bytes(2, "big")), "source PUBACK missing")
@@ -87,7 +104,8 @@ def run(phase):
                     receive(sink, results["received"], 0.2)
                     ledger = ready("filter", "ledger", lambda state: isinstance(state, dict))
                     if reached(ledger, key) and (
-                        key in (3, 4, 6) or any(r["id"] == key for r in results["received"])
+                        key in (3, 6, 9)
+                        or any(r["id"] == (9 if key == 4 else key) for r in results["received"])
                     ):
                         results["elapsed_ms"].append(round((time.monotonic() - started) * 1000))
                         break
@@ -139,6 +157,12 @@ def account(phase, evidence):
         )
     overloaded = phase == "normal"
     require(ledger["reopened"] is overloaded, "wrong overflow outcome")
+    if overloaded:
+        check_before(evidence["before"])
+        require(accepted[:4] == evidence["before"]["accepted"], "changed pre-overflow inputs")
+    require(
+        ledger["deferred"] == ledger["drained"] == ([9] if overloaded else []), "missing held input"
+    )
     require(set(accepted) >= set(source) - {4}, "module missed a required input")
     require(withheld == [key for key in accepted if key == 3], "wrong withheld input")
     require(queued == [key for key in accepted if key != 3], "wrong output submissions")
@@ -149,6 +173,8 @@ def account(phase, evidence):
         "source_pubacks": list(source),
         "accepted": accepted,
         "withheld": withheld,
+        "held_before_overflow": ledger["deferred"],
+        "drained_after_reopen": ledger["drained"],
         "submitted": queued,
         "output_pubacks": acked,
         "sink": receipts,

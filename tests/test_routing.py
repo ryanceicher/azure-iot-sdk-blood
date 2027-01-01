@@ -1,5 +1,8 @@
 """Offline mutations of the route control and redacted receipt ledger."""
 
+import io
+import json
+import signal
 import sys
 import tempfile
 import unittest
@@ -8,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlencode
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
+    import check_routing
     from check_routing import RoutingLab
     from routing_probe import CASES, INPUT, account, observed, payload, properties
 
@@ -28,10 +32,20 @@ def evidence(phase):
     return dict(
         source_pubacks=keys,
         received=received,
+        before=dict(
+            reopened=False,
+            accepted=[1, 2, 3, 9],
+            queued=[1, 2],
+            acknowledged=[1, 2],
+            deferred=[9],
+            drained=[],
+        ),
         elapsed_ms=[50] * len(keys),
         ledger=dict(
             accepted=keys.copy(),
             withheld=[k for k in keys if k == 3],
+            deferred=[k for k in keys if k == 9],
+            drained=[k for k in keys if k == 9],
             queued=queued,
             acknowledged=queued.copy(),
             reopened=4 in keys,
@@ -105,3 +119,37 @@ class RoutingTests(unittest.TestCase):
         run["ledger"]["reopened"] = False
         with self.assertRaises(ValueError):
             account("normal", run)
+
+    def test_early_reopen_or_no_work_held_cannot_prove_overflow(self):
+        for changed in (
+            {"reopened": True},
+            {"deferred": []},
+            {"drained": [9]},
+            {"accepted": [1, 2, 3]},
+        ):
+            run = evidence("normal")
+            run["before"].update(changed)
+            with self.assertRaises(ValueError):
+                account("normal", run)
+        run = evidence("normal")
+        run["ledger"]["drained"] = []
+        with self.assertRaises(ValueError):
+            account("normal", run)
+
+    def test_interrupt_during_next_preflight_ends_the_suite(self):
+        original = signal.getsignal(signal.SIGINT)
+
+        def simulate(report, *_):
+            if report["phase"] == "missing_route":
+                signal.raise_signal(signal.SIGINT)
+            with check_routing.handling_interrupts(lambda *_: None):
+                report.update(head="a", images={}, edgeHub={}, edgeAgent={})
+
+        with (
+            patch.object(check_routing, "execute", side_effect=simulate) as execute,
+            patch.object(sys, "stdout", io.StringIO()) as output,
+        ):
+            self.assertEqual(check_routing.main(), 130)
+            self.assertEqual(execute.call_count, 2)
+            self.assertEqual(json.loads(output.getvalue())["status"], "interrupted")
+        self.assertIs(signal.getsignal(signal.SIGINT), original)
