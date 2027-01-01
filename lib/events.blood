@@ -7,7 +7,7 @@ pub struct OperationId { priv value: u64 }
 pub fn OperationId.number(id: OperationId) -> u64 { id.value }
 
 @derive(Copy, Eq, Show)
-pub enum Operation { Send, GetTwin, Report }
+pub enum Operation { Send, GetTwin, Report, Invoke }
 
 @derive(Copy, Eq, Show)
 pub struct Pending {
@@ -45,6 +45,8 @@ pub enum Event {
     Disconnected { reason: ConnectionReason },
     Input { name: str, source_device: str, source_module: str, message: Message },
     Method { request: MethodRequest },
+    MethodResult { id: OperationId, status: i32, payload: str },
+    MethodFailed { id: OperationId, reason: MethodFailure },
     Delivery { id: OperationId, outcome: Delivery },
     Twin { id: Option<OperationId>, update: TwinUpdate },
     TwinFailed { id: Option<OperationId> },

@@ -19,9 +19,10 @@ An interrupted wait can leave work in flight in either implementation.
 
 The C# [environment constructor](https://github.com/Azure/azure-iot-sdk-csharp/blob/a1b4c00c3b8c47967fdafce90be8c53d62b5d16b/iothub/device/src/ModuleClient.cs#L198-L223)
 defaults to AMQP. Both [transport families](https://github.com/Azure/azure-iot-sdk-csharp/blob/a1b4c00c3b8c47967fdafce90be8c53d62b5d16b/iothub/device/src/TransportType.cs)
-can fall back from TCP to WebSockets. For every simulated row below the
-requested Blood transport is MQTT over TLS/TCP. The harness records the
-observed transport only after validating MQTT CONNECT on the TLS socket.
+can fall back from TCP to WebSockets. Blood uses MQTT over TLS/TCP for the session.
+The harness records it after validating MQTT CONNECT. Method invocation
+also uses a separate HTTPS endpoint. The harness records connection
+attempts, request counts and negotiated TLS versions for this endpoint.
 A failed handshake or local-only test can legitimately have no observation.
 
 | C# selection | Blood observation or gap |
@@ -30,7 +31,7 @@ A failed handshake or local-only test can legitimately have no observation.
 | `Mqtt_WebSocket_Only` | Unverified. The C WebSocket adapter lacks module input support. |
 | `Amqp_Tcp_Only` | Unverified. The C environment constructor requires MQTT. |
 | `Amqp_WebSocket_Only` | Unverified. Same constructor limit and no module input implementation. |
-| `Http1` | Unverified. Stateless HTTP is outside this session design. Direct method invocation needs a separate HTTPS design. |
+| `Http1` | Unverified as a session transport. HTTPS is used only for direct method invocation. |
 
 In a separate one-message comparison, the .NET 10 host loaded the pinned
 `net8.0` asset. `CreateFromEnvironmentAsync(Mqtt_Tcp_Only)`, `OpenAsync`
@@ -78,8 +79,8 @@ that all C# overloads or exceptions are interchangeable.
 | output-batch | SendEventBatchAsync | 703, 716 | Named batch. MQTT sends sequentially and can stop partway. | No aggregate result or atomic publish support. | unverified | - |
 | input | SetInputMessageHandlerAsync | 729, 743 | Replace a handler for one input. Its response affects settlement. | `receive_inputs` enables all inputs. Match the name after bounded admission. Overflow stops further work. | simulated | forward, overflow |
 | fallback | SetMessageHandlerAsync | 758, 772 | Register a fallback handler. Unmatched deliveries depend on registration. | Dispatch unrecognized names in the same event loop. No handler registry. | simulated | multiple |
-| device-method | InvokeMethodAsync | 783, 796 | Request a device method. Connection or response may time out. | Blocking LL invocation cannot honor distinct deadlines. | unverified | - |
-| module-method | InvokeMethodAsync | 809, 823 | Request a method on a device and module. Target can be unavailable. | Same blocking call and timeout limitation. | unverified | - |
+| device-method | InvokeMethodAsync | 783, 796 | Request a device method. Connection or response may time out. | Invoke a device through Edge Hub with target waits and a local deadline. Close cancels pending calls. | simulated | invoke, invoke-failures, invoke-trust, invoke-hostname, invoke-sign, invoke-pem, invoke-trust-json, invoke-sign-json, invoke-digest, invoke-bundle, invoke-paused, invoke-close |
+| module-method | InvokeMethodAsync | 809, 823 | Request a method on a device and module. Target can be unavailable. | Invoke a module by device and module ID while MQTT and another invocation progress. | simulated | invoke |
 
 ## Meaning of delivery
 

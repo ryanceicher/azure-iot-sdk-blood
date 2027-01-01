@@ -2,7 +2,7 @@
 
 The first client targets Linux AMD64, Blood 0.0.30 and the IoT Edge 1.6
 module environment. It supports one active client in a process and MQTT
-over TLS on TCP port 8883. Read [the limits](compatibility.md) before using
+over TLS on TCP port 8883, plus HTTPS for direct method invocation. Read [the limits](compatibility.md) before using
 the API for work that depends on durability or downstream delivery.
 
 ## Run the example locally
@@ -99,7 +99,7 @@ constructor, including trust retrieval.
 
 A successful constructor has not yet connected. Use `client.poll()` regularly.
 It returns one owned event or `.None`. It serves queued events first, otherwise
-advances the backend at most once. While disconnected, the first step runs
+advances HTTPS and the MQTT backend. While disconnected, the first MQTT step runs
 immediately and subsequent steps are spaced at least 100 ms apart to limit
 workload requests. The adapter never sleeps to enforce this interval.
 The example waits 5 ms after an idle step and
@@ -156,7 +156,7 @@ allows at most 256 KiB including the local framing, 16 KiB metadata and 64
 properties. These limits do not guarantee acceptance by the service or bound
 all memory used by the native SDK, TLS, decoding or caller-owned copies.
 
-The incoming budget covers inputs, connection events and unsolicited twins.
+The incoming budget covers inputs, connection events, methods and unsolicited twins.
 Inputs allow a 256 KiB body plus 16 KiB metadata including name and source.
 An uncopyable input or exhausted receive budget latches `Overflow`. The
 adapter withholds the input PUBACK and refuses later inputs on that
@@ -204,7 +204,7 @@ application status, independent of the HTTP result seen by a service caller.
   JSON with 400 and payloads over 128 KiB with 413. Queued names and bodies
   count toward incoming capacity. `max_incoming` also limits outstanding
   replies after polling. Excess requests receive 429 without closing the
-  session. These replies are best effort. Method calls do not use the
+  session. These replies are best effort. Inbound requests do not use the
   outgoing operation ledger.
 - An opted-out client never subscribes to methods. If the broker restores a
   previous subscription, stale calls receive a best-effort 404 without a
@@ -213,6 +213,73 @@ application status, independent of the HTTP result seen by a service caller.
 After `make sdk-build`, run
 `python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect --case method-opt-out --case method-timeout`
 to exercise the example and its failure cases using only local fixtures.
+
+## Invoke a direct method
+
+Use the [caller example](../examples/invoke/main.blood) inside an Edge module.
+The same client can receive and invoke methods. Calling requires no input or
+method subscription. Pass the target as a named variant to keep the device
+and module IDs distinct.
+
+```blood
+let id = client.invoke(.Module { device: "gateway", module: "worker" },
+                       "double", "21")?
+let reading = client.invoke(.Device { device: "sensor" }, "getReading")?
+```
+
+Both calls return immediately after local acceptance. Save each ID and
+keep polling. Results can arrive in either order, interleaved with events
+such as an incoming method or telemetry acknowledgment. Match by ID.
+
+| Event | Meaning |
+| --- | --- |
+| `MethodResult { id, status, payload }` | The gateway returned a method response. The target chooses its status. The payload is the returned JSON value as text, suitable for `std.json.decode<T>`. |
+| `MethodFailed { id, reason: .Gateway { status } }` | The gateway returned an HTTP error, for example 401 for authorization or 404 for a disconnected target. |
+| `MethodFailed { id, reason: .Workload }` | The local workload failed to provide trust or a signature. |
+| `MethodFailed { id, reason: .Transport }` | The exchange failed, including DNS, connection or TLS errors. |
+| `MethodFailed { id, reason: .TimedOut }` | A local timeout expired. The target might already have acted. |
+| `MethodFailed { id, reason: .InvalidResponse }` | The gateway response was malformed or exceeded the response budget. |
+
+For example, an application rejecting an unknown method with 404 produces
+`MethodResult`. A missing target returning HTTP 404 produces `MethodFailed`.
+The SDK sends no automatic retry. Plan for uncertain outcomes before
+repeating a call. Close cancels outstanding exchanges and returns their IDs
+in `unconfirmed` with operation `.Invoke`. Completed, unread events stay in
+`unread`.
+
+- Targets must be reachable through the local Edge Hub. IDs use the same
+  subset as the environment. The module field also accepts `$edgeAgent`
+  and `$edgeHub`. A system module connected directly to the cloud can be
+  unavailable locally. Invalid IDs return `InvalidTarget`.
+- Names use the module ID subset up to 100 bytes. A bad name returns
+  `InvalidMethodName`. The argument defaults to `{}`. Supply a single JSON
+  value up to 128 KiB and 128 nested containers. Use `std.json.encode` to
+  pass a string or structured value. The gateway can reserialize values
+  and apply stricter limits. An invalid argument returns
+  `InvalidMethodPayload` or `TooLarge`.
+- Each accepted call reserves one pending slot plus its target path, request
+  envelope and 129 KiB for the response envelope. Results allow up to 128 KiB
+  of payload. The default byte budget fits seven small outstanding calls.
+  TLS state and workload responses are outside this accounting.
+
+The last parameter is an optional `azure_iot.InvokeOptions`. Invalid settings
+return `InvalidOptions` before accepting the call.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `connect_seconds` | 0 | Ask the gateway to wait 0–300 s for the target to connect. |
+| `response_seconds` | 30 | Ask it to wait 5–300 s for the response. |
+| `deadline_seconds` | 0 | Local deadline of 1–660 s from submission. Zero allows the sum of both gateway waits plus 5 s. |
+| `gateway_port` | 443 | HTTPS port 1–65535 on the configured gateway. |
+
+The local deadline includes workload calls, TLS and HTTP. Each connection
+attempt is limited to five seconds or the remaining budget, whichever is
+shorter. Deadlines are checked when polling. A slow MQTT workload operation
+can still delay the next poll. Invocation does not wait for an MQTT reconnect.
+
+For a local replay, run `make sdk-build` and then
+`python3 -E -s -B tools/verify_edge.py --case invoke --case invoke-failures --case invoke-close --case invoke-paused`.
+The HTTPS peer uses disposable credentials and a loopback port.
 
 ## Twins
 
@@ -266,6 +333,7 @@ listing and behavior together.
 impl Eq for azure_iot.ConnectionReason
 impl Eq for azure_iot.Delivery
 impl Eq for azure_iot.Error
+impl Eq for azure_iot.MethodFailure
 impl Eq for azure_iot.Operation
 impl Eq for azure_iot.OperationId
 impl Eq for azure_iot.Pending
@@ -275,6 +343,7 @@ impl Eq for azure_iot.TwinKind
 impl Show for azure_iot.ConnectionReason
 impl Show for azure_iot.Delivery
 impl Show for azure_iot.Error
+impl Show for azure_iot.MethodFailure
 impl Show for azure_iot.Operation
 impl Show for azure_iot.OperationId
 impl Show for azure_iot.Pending
@@ -286,11 +355,14 @@ pub enum azure_iot.ConnectionReason
 pub enum azure_iot.Delivery
 pub enum azure_iot.Error
 pub enum azure_iot.Event
+pub enum azure_iot.MethodFailure
+pub enum azure_iot.MethodTarget
 pub enum azure_iot.Operation
 pub enum azure_iot.Retry
 pub enum azure_iot.Sequence
 pub enum azure_iot.TwinKind
 pub fn azure_iot.ModuleClient.get_twin(mut client: ModuleClient) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.invoke(mut client: ModuleClient, target: MethodTarget, name: str, payload: str = "{}", options: InvokeOptions = InvokeOptions {}) -> OperationId needs { Edge } fails { Error }
 pub fn azure_iot.ModuleClient.pending(client: ModuleClient) -> u64
 pub fn azure_iot.ModuleClient.pending_bytes(client: ModuleClient) -> u64
 pub fn azure_iot.ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error }
@@ -304,6 +376,7 @@ pub fn azure_iot.close_quiet(move client: ModuleClient) needs { Edge }
 pub fn azure_iot.from_environment(options: Options = Options {}) -> ModuleClient needs { Edge, std.sys.Env } fails { Error }
 pub linear struct azure_iot.ModuleClient
 pub struct azure_iot.CloseReport
+pub struct azure_iot.InvokeOptions
 pub struct azure_iot.Message
 pub struct azure_iot.MethodRequest
 pub struct azure_iot.OperationId

@@ -6,9 +6,10 @@ is unaffiliated with Microsoft. The first development version targets Blood
 
 A single application loop can receive binary messages, send on a named or
 default output, follow connection and delivery events, read a module twin,
-report properties and [answer direct methods](examples/methods/main.blood).
-The client uses the Edge workload socket and MQTT
-over TLS/TCP. Applications need no C source.
+report properties, [answer direct methods](examples/methods/main.blood) and
+[invoke a method on a device or module](examples/invoke/main.blood).
+The client uses the Edge workload socket, MQTT over TLS/TCP and HTTPS.
+Applications need no C source.
 
 ## Try the local module
 
@@ -32,8 +33,9 @@ reconnect and unconfirmed shutdown.
 evidence. Input is acknowledged when copied into memory. A peer PUBACK
 does not prove routed delivery or cloud ingestion. A separate Linux AMD64 VM run on
 Edge Hub 1.6.8 verified incoming direct methods, including out-of-order
-answers, overload and expiry. Outbound invocation and other transports
-are outside this example.
+answers, overload and expiry. On that gateway a Blood caller also invoked a
+second module and a temporary MQTT device. The [API guide](docs/client.md#invoke-a-direct-method)
+explains how to distinguish method statuses from gateway failures.
 
 [Use the package](docs/client.md) · [Compatibility](docs/compatibility.md) · [Design](docs/architecture.md) · [All docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

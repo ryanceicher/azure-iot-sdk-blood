@@ -41,9 +41,10 @@ unused certificate request generator. The active MQTT TLS path uses host
 OpenSSL. Negative tests change the trust root or certificate IP independently.
 
 Native build output and upstream licenses stay under `dist/native/`.
-A C compiler builds [one adapter](../lib/native/edge.c) with warnings as errors.
+A C compiler builds the [MQTT](../lib/native/edge.c) and [HTTPS](../lib/native/invoke.c)
+adapter sources with warnings as errors.
 The adapter and required static archives are combined into
-`libazure_iot_edge_v2.a`. The linker also needs host curl, OpenSSL, UUID and
+`libazure_iot_edge_v3.a`. The linker also needs host curl, OpenSSL, UUID and
 standard system libraries. A fetched package with native C sources could
 not reliably resolve the private SDK headers under Blood 0.0.30's dependency
 rules. Linking a named archive via `LIBRARY_PATH` keeps paths out of
@@ -111,8 +112,35 @@ a cleanup callback without requesting any methods. If the broker nevertheless
 delivers one, the callback consumes its handle with a 404 instead of handing
 it to Blood. The default core callback would leave the handle allocated.
 
+## Calling through Edge Hub
+
 The [outbound LL method calls](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L339-L384)
-block and ignore the requested timeout. They are not used for replies.
+block and ignore the requested timeout. The [invocation adapter](../lib/native/invoke.c)
+uses libcurl multi on the same polling thread. Each work step advances
+active calls independently of MQTT reconnect pacing. It needs libcurl with
+[CAINFO_BLOB](https://curl.se/libcurl/c/CURLOPT_CAINFO_BLOB.html), Unix sockets
+and [asynchronous DNS](https://curl.se/libcurl/c/CURLOPT_NOSIGNAL.html).
+An unsupported resolver fails submission with `NativeFailure`.
+
+1. Snapshot the validated environment at open. Fetch the trust bundle over
+   the workload Unix socket for each call. Require a single complete JSON
+   object at each workload step and a readable PEM certificate before signing.
+2. Ask the workload to sign the URL-encoded module resource and expiry.
+   Only the module identity and a short-lived signature enter the request.
+   No signing key enters Blood.
+3. Send the authenticated POST to the [gateway method endpoint](https://github.com/Azure/iotedge/blob/dce73b65ab52da2126a1feab6231fa1c707ac8a4/edge-hub/core/src/Microsoft.Azure.Devices.Edge.Hub.Http/controllers/TwinsController.cs).
+   Use the workload trust bundle and check the gateway hostname. Disable
+   proxy discovery and TLS session reuse. Do not follow redirects. Reserve
+   space for the terminal event before submitting any I/O.
+4. Strip the gateway envelope in Blood. Preserve the returned JSON value
+   without converting its numbers to floating point. Return HTTP failures
+   separately from application statuses. Workload data, authorization
+   headers and HTTP error bodies never cross the FFI.
+
+The deadlines for all three stages share one monotonic clock. Expire old
+calls before advancing libcurl and recheck after each transfer. On close,
+remove outstanding handles before releasing their result slots. The local
+timeout and shutdown paths cannot retract a request already sent.
 
 ## Timing and recovery
 

@@ -4,6 +4,7 @@
 #define USE_EDGE_MODULES
 #define USE_PROV_MODULE
 #define NO_LOGGING
+#include "invoke.h"
 #include <azureiot/iothub.h>
 #include <azureiot/iothub_client_options.h>
 #include <azureiot/iothub_client_version.h>
@@ -17,7 +18,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW, METHOD };
+enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW, METHOD, INVOCATION };
 enum {
     MAX_METHOD = 128 * 1024, MAX_MESSAGE = 256 * 1024, MAX_TWIN = 128 * 1024,
     MAX_META = 16384, MAX_PROPERTIES = 64
@@ -52,6 +53,7 @@ typedef struct Method {
 struct Client {
     IOTHUB_CLIENT_CORE_LL_HANDLE ll;
     Settings options;
+    Invoker *invoker;
     Event *head, *tail;
     Method *methods;
     size_t method_count;
@@ -67,7 +69,7 @@ struct Client {
 // The C SDK's platform and HSM initialization are process-global.
 static atomic_flag active = ATOMIC_FLAG_INIT;
 
-uint32_t biot_abi(void) { return strcmp(IoTHubClient_GetVersionString(), "1.15.0") == 0 ? 2 : 0; }
+uint32_t biot_abi(void) { return strcmp(IoTHubClient_GetVersionString(), "1.15.0") == 0 ? 3 : 0; }
 
 static void enqueue(Event *event) {
     Client *c = event->owner;
@@ -379,6 +381,7 @@ void biot_close(Client *c) {
     // Destroy may synchronously invoke every outstanding callback. Keep the
     // slots alive and distinguish teardown from actual peer responses.
     c->closing = true;
+    invoker_destroy(c->invoker);
     end_methods(c, true);
     if (c->ll) {
         if (c->connected && c->options.method_seconds)
@@ -394,7 +397,7 @@ void biot_close(Client *c) {
 
 // The LL constructor reads libc's environment directly. Ensure it sees exactly
 // what Blood validated, even when the caller supplies a custom Env layer.
-static bool same_environment(const unsigned char *data, size_t size) {
+static bool same_environment(const unsigned char *data, size_t size, const char **fields) {
     const char *names[] = {"IOTEDGE_IOTHUBHOSTNAME",     "IOTEDGE_GATEWAYHOSTNAME",
                            "IOTEDGE_DEVICEID",           "IOTEDGE_MODULEID",
                            "IOTEDGE_MODULEGENERATIONID", "IOTEDGE_AUTHSCHEME",
@@ -408,6 +411,7 @@ static bool same_environment(const unsigned char *data, size_t size) {
         size_t n = strlen(value) + 1;
         if (n > size || memcmp(value, data, n))
             return false;
+        fields[i] = (const char *)data;
         data += n;
         size -= n;
     }
@@ -417,7 +421,8 @@ static bool same_environment(const unsigned char *data, size_t size) {
 Client *biot_open(const Settings *options, const unsigned char *env, size_t length,
                   int32_t *error) {
     *error = 1;
-    if (!same_environment(env, length))
+    const char *fields[7];
+    if (!same_environment(env, length, fields))
         return NULL;
     *error = 2;
     if (atomic_flag_test_and_set(&active))
@@ -430,6 +435,13 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
         return NULL;
     }
     c->options = *options;
+    // Snapshot the same validated names as MQTT, stripping only the unix:// scheme.
+    c->invoker = invoker_create(fields[0], fields[1], fields[2], fields[3], fields[4],
+                                fields[6] + strlen("unix://"));
+    if (!c->invoker) {
+        biot_close(c);
+        return NULL;
+    }
     c->ll = IoTHubClientCore_LL_CreateFromEnvironment(
         options->method_seconds ? MQTT_Protocol : without_methods);
     if (!c->ll) {
@@ -458,6 +470,7 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
 int32_t biot_work(Client *c) {
     if (c->overflow)
         return 1;
+    invoker_work(c->invoker);
     // A failed sign happens before the LL retry policy starts. Without a
     // floor every poll can make another synchronous workload request.
     if (!c->connected) {
@@ -528,6 +541,26 @@ static int32_t submitted(Event *slot, IOTHUB_CLIENT_RESULT result) {
         return 0;
     *slot = (Event){0};
     return 1;
+}
+
+static void invoked(void *context, int status, unsigned char *data, size_t size) {
+    Event *slot = context;
+    slot->info.status = status;
+    slot->info.size = size;
+    slot->data = data;
+    enqueue(slot);
+}
+
+int32_t biot_invoke(Client *c, uint64_t id, const unsigned char *path, size_t length,
+                    const unsigned char *body, size_t size, uint32_t port, uint32_t seconds) {
+    Event *slot = reserve(c, INVOCATION, id);
+    if (!slot)
+        return 2;
+    if (invoker_start(c->invoker, path, length, body, size, port, seconds, invoked, slot)) {
+        *slot = (Event){0};
+        return 1;
+    }
+    return 0;
 }
 
 int32_t biot_get_twin(Client *c, uint64_t id) {

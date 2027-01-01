@@ -1,0 +1,95 @@
+namespace azure_iot
+
+/// Waits for the target to connect and respond are independent. The local
+/// deadline also covers the workload socket, DNS, TLS and HTTP exchange.
+@derive(Copy)
+pub struct InvokeOptions {
+    pub connect_seconds: u32 = 0,
+    pub response_seconds: u32 = 30,
+    /// Zero gives the gateway both waits plus five seconds of overhead.
+    pub deadline_seconds: u32 = 0,
+    pub gateway_port: u32 = 443,
+}
+
+@derive(Copy, Eq, Show)
+pub enum MethodFailure {
+    Workload,
+    Transport,
+    TimedOut,
+    InvalidResponse,
+    /// HTTP status from the gateway, distinct from a method's own status.
+    Gateway { status: i32 },
+}
+
+priv fn deadline(options: InvokeOptions) -> u32 fails { Error } {
+    if options.connect_seconds > 300 || options.response_seconds < 5 ||
+       options.response_seconds > 300 || options.deadline_seconds > 660 ||
+       options.gateway_port == 0 || options.gateway_port > 65535 { fail .InvalidOptions }
+    if options.deadline_seconds != 0 { return options.deadline_seconds }
+    options.connect_seconds + options.response_seconds + 5
+}
+
+/// Address a device or one of its modules through the local Edge gateway.
+pub enum MethodTarget {
+    Device { device: str },
+    Module { device: str, module: str },
+}
+
+priv fn target_path(target: MethodTarget) -> str fails { Error } {
+    let device = match target {
+        .Device { device } => device,
+        .Module { device, .. } => device,
+    }
+    if device.len() > 128 || !safe_segment(device, "-._~") { fail .InvalidTarget }
+    let .Module { module } = target else { return device.clone() }
+    if module == "$$edgeAgent" || module == "$$edgeHub" {
+        return "$device/modules/%24${module[1..module.len()]}"
+    }
+    if module.len() > 128 || !safe_segment(module, "-._~") { fail .InvalidTarget }
+    "$device/modules/$module"
+}
+
+/// Queue one HTTPS call. Poll for MethodResult or MethodFailed with the returned ID.
+/// The SDK never retries a call automatically.
+pub fn ModuleClient.invoke(mut client: ModuleClient, target: MethodTarget, name: str,
+                            payload: str = "{}", options: InvokeOptions = InvokeOptions {})
+    -> OperationId needs { Edge } fails { Error } {
+    let path = target_path(target)?
+    let seconds = deadline(options)?
+    if name.len() > 100 || !safe_segment(name, "-._~") { fail .InvalidMethodName }
+    validate_payload(payload)?
+    let body = "{\"methodName\":\"$name\",\"connectTimeoutInSeconds\":${options.connect_seconds},\"responseTimeoutInSeconds\":${options.response_seconds},\"payload\":$payload}"
+    let pending = prepare(client.ledger, .Invoke, path.len() + body.len() + MAX_METHOD + 1024)?
+    let result = Native.invoke(client.handle, pending.id.value, path, body, options.gateway_port, seconds)
+    accepted(mut client.ledger, pending, result)?
+}
+
+priv fn parse_result(id: OperationId, body: [u8]) -> Option<Event> {
+    // The response envelope adds one level around the method payload.
+    let options = std.json.ParseOptions { max_depth: std.json.MAX_DEPTH + 1 }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(body, options) else { return .None }
+    let root = doc.root()
+    let .Some(code) = root.get("status") else { return .None }
+    let .Ok(status) = try std.json.decode_bytes<i32>(code.raw_bytes()) else { return .None }
+    if status < 0 { return .None }
+    let .Some(value) = root.get("payload") else { return .None }
+    let raw = value.raw_bytes()
+    if raw.len() > MAX_METHOD { return .None }
+    let .Ok(payload) = try std.text.from_utf8_slice(raw) else { return .None }
+    .Some(.MethodResult { id, status, payload })
+}
+
+priv fn invocation_event(id: OperationId, result: i32, body: [u8]) -> Event {
+    let reason: MethodFailure = match result {
+        200 => {
+            if parse_result(id, body) is .Some(event) { return event }
+            .InvalidResponse
+        },
+        -1 => .Workload,
+        -2 => .Transport,
+        -3 => .TimedOut,
+        n if n >= 100 && n <= 599 => .Gateway { status: n },
+        _ => .InvalidResponse,
+    }
+    .MethodFailed { id, reason }
+}

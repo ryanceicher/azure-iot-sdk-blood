@@ -38,8 +38,25 @@ INVENTORY = {
     "output-batch": ("SendEventBatchAsync", (703, 716), None),
     "input": ("SetInputMessageHandlerAsync", (729, 743), {"forward", "overflow"}),
     "fallback": ("SetMessageHandlerAsync", (758, 772), {"multiple"}),
-    "device-method": ("InvokeMethodAsync", (783, 796), None),
-    "module-method": ("InvokeMethodAsync", (809, 823), None),
+    "device-method": (
+        "InvokeMethodAsync",
+        (783, 796),
+        {
+            "invoke",
+            "invoke-failures",
+            "invoke-trust",
+            "invoke-hostname",
+            "invoke-sign",
+            "invoke-pem",
+            "invoke-trust-json",
+            "invoke-sign-json",
+            "invoke-digest",
+            "invoke-bundle",
+            "invoke-paused",
+            "invoke-close",
+        },
+    ),
+    "module-method": ("InvokeMethodAsync", (809, 823), {"invoke"}),
 }
 
 

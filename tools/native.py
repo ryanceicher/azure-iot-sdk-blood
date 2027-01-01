@@ -133,7 +133,7 @@ def check_queue():
         compile_c(
             "-UNDEBUG",
             ROOT / "tests/native_queue.c",
-            PREFIX / "lib/libazure_iot_edge_v2.a",
+            PREFIX / "lib/libazure_iot_edge_v3.a",
             "-lcurl",
             "-lssl",
             "-lcrypto",
@@ -154,11 +154,12 @@ def adapter():
     lib.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PREFIX) as work:
         stage = Path(work)
-        compile_c("-c", ROOT / "lib/native/edge.c", "-o", stage / "edge.o")
+        for name in ("edge", "invoke"):
+            compile_c("-c", ROOT / f"lib/native/{name}.c", "-o", stage / f"{name}.o")
         # The fetched Blood package links one versioned archive. Keep the
         # transitive library names and header search paths out of the consumer.
-        archive = "libazure_iot_edge_v2.a"
-        commands = [f"CREATE {archive}", "ADDMOD edge.o"]
+        archive = "libazure_iot_edge_v3.a"
+        commands = [f"CREATE {archive}", "ADDMOD edge.o", "ADDMOD invoke.o"]
         commands.extend(f"ADDLIB ../sdk/lib/lib{name}.a" for name in LIBRARIES)
         run("ar", "-M", input="\n".join([*commands, "SAVE", "END", ""]), text=True, cwd=stage)
         (stage / archive).replace(lib / archive)

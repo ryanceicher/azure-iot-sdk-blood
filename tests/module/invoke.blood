@@ -1,0 +1,124 @@
+namespace exercise
+
+priv fn expect_failure(mut c: azure_iot.ModuleClient, options: azure_iot.InvokeOptions,
+                       name: str, expected: azure_iot.MethodFailure)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let id = c.invoke(.Device { device: "leaf" }, name, "null", options)?
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match event {
+            .MethodFailed { id: got, reason } => {
+                assert got == id && expected == reason && c.pending() == 0
+                return
+            },
+            .Connected => {},
+            _ => fail .NativeFailure,
+        }
+    }
+}
+
+priv fn invoke_both(mut c: azure_iot.ModuleClient, options: azure_iot.InvokeOptions)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let body = r#"{"values":[null, "☀", 12345678901234567890]}"#
+    assert (try c.invoke(.Device { device: ".." }, "test")) == .Err(.InvalidTarget)
+    assert (try c.invoke(.Module { device: "device", module: "" }, "test")) == .Err(.InvalidTarget)
+    assert (try c.invoke(.Module { device: "device", module: "other" }, "a/b")) == .Err(.InvalidMethodName)
+    assert (try c.invoke(.Device { device: "leaf" }, "test", "no")) == .Err(.InvalidMethodPayload)
+    let first = c.invoke(.Module { device: "device", module: "other" }, "echo", body, options)?
+    let second = c.invoke(.Device { device: "leaf" }, "read", "{}", options)?
+    assert first.number() == 1 && second.number() == 2 && c.pending() == 2
+    assert (try c.invoke(.Device { device: "leaf" }, "read")) == .Err(.Backpressure)
+    let ping: Option<azure_iot.MethodRequest> = .None
+    let answered = false
+    let delivered = false
+    let sent: Option<azure_iot.OperationId> = .None
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected => {},
+            .Method { request } => {
+                assert request.name == "ping"
+                ping = .Some(move request)
+            },
+            .MethodResult { id, status, payload } => {
+                if id == second {
+                    assert status == 404 && payload == "null" && c.pending() == 1
+                    sent = .Some(c.send(azure_iot.Message { body: [42] })?)
+                } else {
+                    assert id == first && status == 200 && payload == body
+                    assert answered && delivered && c.pending() == 0 && c.pending_bytes() == 0
+                    return
+                }
+            },
+            .Delivery { id, outcome } => {
+                assert outcome == .Acknowledged
+                assert sent == .Some(id)
+                delivered = true
+            },
+            _ => fail .NativeFailure,
+        }
+        if delivered && !answered && ping is .Some(request) {
+            c.respond(request, 200, request.payload)?
+            answered = true
+        }
+    }
+}
+
+priv fn exercise_calls(mode: str, port: u32) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let options = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+    let c = azure_iot.from_environment(azure_iot.Options { max_pending: 2, receive_methods: true })?
+    errdefer azure_iot.close_quiet(move c)
+    loop {
+        if c.poll()? is .Some(.Connected) { break }
+        std.time.sleep(std.time.millis(5))
+    }
+    match mode {
+        "invoke" => invoke_both(mut c, options)?,
+        "invoke-failures" => {
+            expect_failure(mut c, options, "missing", .Gateway { status: 404 })?
+            expect_failure(mut c, options, "unauthorized", .Gateway { status: 401 })?
+            expect_failure(mut c, options, "gatewayTimeout", .Gateway { status: 504 })?
+            expect_failure(mut c, options, "redirect", .Gateway { status: 307 })?
+            expect_failure(mut c, options, "invalid", .InvalidResponse)?
+            expect_failure(mut c, options, "oversize", .InvalidResponse)?
+            let short = azure_iot.InvokeOptions { gateway_port: port, deadline_seconds: 1 }
+            expect_failure(mut c, short, "slow", .TimedOut)?
+            expect_failure(mut c, options, "recovered", .Gateway { status: 403 })?
+        },
+        "invoke-tls" => expect_failure(mut c, options, "tls", .Transport)?,
+        "invoke-workload" => expect_failure(mut c, options, "sign", .Workload)?,
+        "invoke-paused" => {
+            let short = azure_iot.InvokeOptions { gateway_port: port, deadline_seconds: 1 }
+            let id = c.invoke(.Device { device: "leaf" }, "late", "{}", short)?
+            std.time.sleep(std.time.millis(1100))
+            let .Some(.MethodFailed { id: got, reason: .TimedOut }) = c.poll()? else {
+                fail .NativeFailure
+            }
+            assert id == got && c.pending_bytes() == 0
+        },
+        "invoke-close" => {
+            let id = c.invoke(.Device { device: "leaf" }, "close", "{}", options)?
+            loop {
+                if c.poll()? is .Some(.Method { request }) {
+                    assert request.name == "stop"
+                    c.respond(request, 200)?
+                    break
+                }
+                std.time.sleep(std.time.millis(5))
+            }
+            let result = azure_iot.close(move c)
+            return result.error.is_none() && result.unconfirmed.len() == 1 &&
+                result.unconfirmed[0].operation == .Invoke && result.unconfirmed[0].id == id
+        },
+        _ => fail .InvalidOptions,
+    }
+    let result = azure_iot.close(move c)
+    result.error.is_none() && result.unconfirmed.is_empty()
+}
