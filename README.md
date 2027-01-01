@@ -1,5 +1,7 @@
 # Azure IoT SDK for Blood
 
+[Build your first module](docs/quickstart.md) · [v0.1.0 release notes (unreleased)](CHANGELOG.md)
+
 Build an Azure IoT Edge module in Blood. This independent community project
 is unaffiliated with Microsoft. The [proposed v0.1.0 support contract](docs/compatibility.md#v010-support-contract)
 targets Blood 0.0.30 on Linux AMD64 with IoT Edge 1.6 workload identity.
