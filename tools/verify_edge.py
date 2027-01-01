@@ -97,7 +97,8 @@ def bad_tls(lab, app, wrong_name):
         except ssl.SSLError as exc:
             # The pinned client can close immediately instead of sending a TLS alert.
             require(
-                exc.reason
+                isinstance(exc, ssl.SSLZeroReturnError)
+                or getattr(exc, "reason", None)
                 in {
                     "UNEXPECTED_EOF_WHILE_READING",
                     "TLSV1_ALERT_UNKNOWN_CA",
