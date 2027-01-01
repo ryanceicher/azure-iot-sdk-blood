@@ -1,0 +1,71 @@
+# Contributing
+
+Start with one [issue](https://github.com/ryanceicher/azure-iot-sdk-blood/issues/new/choose).
+Explain the problem, boundaries and observable result. For a suspected vulnerability
+use [private reporting](SECURITY.md#report-privately). Follow our
+[code of conduct](CODE_OF_CONDUCT.md).
+
+## Trusted setup
+
+Use Linux AMD64, Git 2.42 or newer, GNU Make and CPython 3.11–3.14 with venv
+and pip. Work from an up-to-date remote default branch. Choose a short topic
+name and a new directory for each change.
+
+```sh
+git fetch origin main
+git worktree add --no-track -b docs/setup-example ../blood-iot-setup origin/main
+cd ../blood-iot-setup
+make setup-tools
+make install-hooks
+make check
+```
+
+Review the source before running setup. It downloads hash-pinned developer
+tools into `.venv/tools`. Ordinary checks run offline. Hooks are shared by all
+worktrees of this clone and execute code from the active checkout. Use a separate
+disposable clone for untrusted work. Provision each trusted worktree before committing.
+
+The installer preserves custom hooks and `core.hooksPath`. If it refuses to install,
+integrate the [hook entry points](tools/hooks.py) with your existing setup.
+Pre-commit and pre-merge-commit check the proposed commit. Pre-push checks the
+destination and outgoing commits, including earlier states removed from the tip.
+A fast-forward creates no merge commit. GitHub protection is the final control
+on `main`. Never bypass a hook or push directly to `main`.
+
+## Check a change
+
+- Work on repository tooling under [tools](tools/repo.py) and exercise it with
+  disposable repositories under [tests](tests/test_repo.py). Link new guides
+  from the [documentation index](docs/README.md).
+- Stage the intended files. Run `make repo-check` for a quick check of the
+  index, then `make check` for the full suite. Review `git diff --cached`.
+  Put generated output in `dist/`. Keep credentials outside the checkout.
+- Compare the same scenario on the base and the candidate, including a
+  deliberate failure for a new rule. Use synthetic data and a disposable remote.
+  Record what happened and how you restored the passing state.
+
+## Pull requests
+
+Use the [template](.github/pull_request_template.md). Put `Closes #123` on its
+own line, replacing 123 with the local issue number. Describe the scope and
+separate the observed before and after results. Include copyable commands.
+Keep the headings and review lines visible. Omit private data and command output
+containing credentials.
+
+For a nontrivial change, ask a fresh reviewer to inspect the exact diff and
+replay the proof. Record who reviewed it, the full commit ID from
+`git rev-parse HEAD`, findings, fixes and any recheck. Update the record after
+a new push. Keep the record in the PR description so it can identify the final
+commit. A trivial change may explain why no separate review was needed on the
+`Reviewed by` line. Any tracking issue exception needs explicit maintainer
+permission. Only the maintainer can use the standalone line
+`Issue exception approved by @ryanceicher —` followed by a specific reason.
+See [maintainer guidance](MAINTAINERS.md).
+
+Save a draft outside the worktree and check it offline with
+`python3 -I tools/pr_gate.py --head "$(git rev-parse HEAD)" < ../pr-body.md`.
+The parser checks structure. Reviewers judge the evidence and the change.
+
+Wait for required checks on the current head, resolve conversations, and
+merge through GitHub. Every contribution is subject to the
+[project license](LICENSE).

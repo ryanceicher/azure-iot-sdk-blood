@@ -1,0 +1,32 @@
+name: Engineering work item
+description: Define a focused, verifiable repository change.
+body:
+  - type: markdown
+    attributes:
+      value: Describe one problem. Keep credentials and private data out of public issues.
+  - type: input
+    id: job
+    attributes:
+      label: Job
+      description: What should be true when this change lands?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+    validations:
+      required: true
+  - type: textarea
+    id: exclusions
+    attributes:
+      label: Out of scope
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: Done check
+      description: Describe the before and after observations and how to reproduce them.
+    validations:
+      required: true

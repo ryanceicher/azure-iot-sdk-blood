@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new
+    about: Keep sensitive security details out of public issues.
+  - name: Contributor guide
+    url: https://github.com/ryanceicher/azure-iot-sdk-blood/blob/main/CONTRIBUTING.md
+    about: Set up a trusted worktree and learn how to verify a change.

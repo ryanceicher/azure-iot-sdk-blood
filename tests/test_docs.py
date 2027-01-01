@@ -1,0 +1,86 @@
+"""Check the docs gate against isolated staged files and altered templates."""
+
+import subprocess
+from pathlib import Path
+
+from git_fixture import GitFixture
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DocumentationTests(GitFixture):
+    def setUp(self):
+        super().setUp()
+        paths = (
+            subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")[:-1]
+        )
+        for name in paths:
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            # Link targets must be tracked, only docs and forms need content here.
+            if name.endswith(".md") or name.startswith(".github/ISSUE_TEMPLATE/"):
+                path.write_bytes(
+                    subprocess.check_output(["git", "cat-file", "blob", ":" + name], cwd=ROOT)
+                )
+            else:
+                path.touch()
+        self.git("add", "-f", ".")
+
+    def check(self, error=None):
+        result = subprocess.run(
+            [
+                ROOT / ".venv/tools/bin/python",
+                "-E",
+                "-s",
+                "-B",
+                "-W",
+                "error",
+                ROOT / "tools/docs.py",
+            ],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        if error:
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn(error, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result)
+
+    def test_links_anchors_and_unindexed_guides(self):
+        self.check()
+        for target, error in (
+            ("missing.md", "missing file"),
+            ("README.md#unknown", "missing heading"),
+        ):
+            self.stage("README.md", f"[bad]({target})\n".encode())
+            (self.root / "README.md").write_bytes(b"fixed on disk\n")
+            self.check(error)
+            self.git("add", "README.md")
+            self.check()
+        self.stage("docs/setup.md", b"# Setup\n")
+        self.check("Link 'docs/setup.md'")
+        self.git("rm", "-qf", "docs/setup.md")
+        self.check()
+
+    def test_forms_and_template(self):
+        for name, old, new, error in (
+            (".github/ISSUE_TEMPLATE/config.yml", b"false", b"true", "private reporting link"),
+            (
+                ".github/ISSUE_TEMPLATE/bug.yml",
+                b"required: true",
+                b"required: false",
+                "required fields",
+            ),
+            (".github/ISSUE_TEMPLATE/feature.yml", b"body:", b"body: [", "syntax"),
+            (".github/pull_request_template.md", b"## Before", b"## Omitted", "template sections"),
+            (".github/pull_request_template.md", b"Reviewed by", b"Removed", "review instructions"),
+            ("SECURITY.md", b"advisories/new", b"advisories/", "private reporting link"),
+        ):
+            with self.subTest(name=name):
+                original = (self.root / name).read_bytes()
+                self.stage(name, original.replace(old, new))
+                self.check(error)
+                self.stage(name, original)
+                self.check()

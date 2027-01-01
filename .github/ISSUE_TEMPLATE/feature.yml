@@ -1,0 +1,27 @@
+name: Feature proposal
+description: Explain a use case and how to demonstrate the required behavior.
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic examples only. Keep credentials and private data out of public issues.
+  - type: textarea
+    id: need
+    attributes:
+      label: Use case
+      description: What task should a developer be able to complete?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and limitations
+      description: Identify any required runtime, transport or platform and what can wait.
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: Acceptance scenario
+      description: Include success and failure cases with observable results.
+    validations:
+      required: true

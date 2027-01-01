@@ -1,0 +1,109 @@
+"""Exercise the public Markdown parser without contacting GitHub."""
+
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAD = "e" * 40
+ISSUE = "Closes #123"
+EXAMPLE = f"""{ISSUE}
+
+## Scope
+Prevent ignored reports entering the index.
+
+## Before
+The base accepted a forced report.
+
+## After
+The check rejected the report and passed after cleanup.
+
+## Commands
+```sh
+make check
+```
+
+## Independent review
+Reviewed by independent local reviewer
+Reviewed head `{HEAD}`
+Outcome The reviewer confirmed failure and recovery.
+"""
+
+
+class EvidenceTests(unittest.TestCase):
+    def check(self, body, *, valid=False):
+        sentinel = "opaque-private-text"
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", ROOT / "tools/pr_gate.py", "--head", HEAD],
+            input=f"{body}\n<!-- {sentinel} -->\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0 if valid else 1, result)
+        self.assertNotIn(sentinel, result.stderr + result.stdout)
+        if not valid:
+            self.assertIn("PR evidence incomplete", result.stderr)
+
+    def test_accepts_visible_complete_evidence(self):
+        self.check(EXAMPLE, valid=True)
+        self.check(EXAMPLE.replace("```sh\nmake check\n```", "`make check`"), valid=True)
+
+    def test_template_and_placeholders(self):
+        self.check((ROOT / ".github/pull_request_template.md").read_text())
+        for label, value in (
+            ("The base accepted a forced report.", "Looks fine."),
+            ("The check rejected the report and passed after cleanup.", "All tests pass"),
+            ("make check", "# not a command"),
+            ("independent local reviewer", "TBD"),
+            ("The reviewer confirmed failure and recovery.", "pending"),
+            ("Prevent ignored reports entering the index.", "N/A"),
+        ):
+            with self.subTest(value=value):
+                self.check(EXAMPLE.replace(label, value))
+
+    def test_hidden_issue_or_proof_is_not_evidence(self):
+        for value in (
+            ISSUE,
+            "The base accepted a forced report.",
+            "Outcome The reviewer confirmed failure and recovery.",
+        ):
+            for hidden in (
+                f"<!-- {value} -->",
+                f"    {value}",
+                f"> {value}",
+                f"~~{value}~~",
+                f"```\n{value}\n```",
+                f"<div hidden>{value}</div>",
+            ):
+                with self.subTest(hidden=hidden):
+                    self.check(EXAMPLE.replace(value, hidden))
+        self.check(EXAMPLE.replace(ISSUE, f"`{ISSUE}`"))
+
+    def test_issue_scope_and_exception(self):
+        for bad in (
+            "Closes #0",
+            "Closes owner/elsewhere#1",
+            f"{ISSUE}\nCloses #3",
+            "No issue",
+            "Issue exception approved by @ryanceicher — pending",
+        ):
+            self.check(EXAMPLE.replace(ISSUE, bad))
+        self.check(
+            EXAMPLE.replace(
+                ISSUE, "Issue exception approved by @ryanceicher — correction of a broken link"
+            ),
+            valid=True,
+        )
+
+    def test_reviewed_head_and_sections_are_unambiguous(self):
+        for wrong in ("", "b" * 40, HEAD[:7]):
+            self.check(EXAMPLE.replace(HEAD, wrong))
+        self.check(EXAMPLE + f"Reviewed head {HEAD}\n")
+        self.check(EXAMPLE + "\n## After\nAnother result was observed.\n")
+        self.check(
+            EXAMPLE.replace(
+                "The base accepted a forced report.",
+                "The check rejected the report and passed after cleanup.",
+            )
+        )
