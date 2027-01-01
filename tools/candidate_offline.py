@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,7 @@ def exchange(name, binary):
 
 def main(exe, rev, url):
     # Do not change any interface if launched by hand outside the namespace.
-    require([p.name for p in Path("/sys/class/net").iterdir()] == ["lo"], "unexpected interface")
+    require([name for _, name in socket.if_nameindex()] == ["lo"], "unexpected interface")
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
     work = Path.cwd()
     require(not (work / "source").exists(), "source checkout still present")
