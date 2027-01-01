@@ -35,6 +35,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
 COPY --from=build --chmod=0555 /src/dist/filter /src/dist/invoke /src/dist/methods /src/dist/worker /opt/module/
 COPY --from=build /src/dist/native/sdk/licenses/ /usr/share/doc/azure_iot/native/
 COPY LICENSE /usr/share/doc/azure_iot/LICENSE
+COPY --from=build /root/.blood/toolchains/v0.0.30/LICENSE /root/.blood/toolchains/v0.0.30/THIRD-PARTY-NOTICES.md /root/.blood/toolchains/v0.0.30/UNICODE-LICENSE.txt /usr/share/doc/azure_iot/blood/
 RUN for app in /opt/module/*; do ldd "$app" && ! ldd "$app" | grep 'not found' || exit 1; done
 USER 10001:10001
 ENTRYPOINT ["/opt/module/filter"]

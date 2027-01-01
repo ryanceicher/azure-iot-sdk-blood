@@ -20,4 +20,5 @@ Deployment and cloud delivery are unverified.
 - [Review trust boundaries and safe diagnostics](trust.md)
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
 - [Understand merge review](../MAINTAINERS.md#merge-review)
+- [Inventory dependencies and stage notices](dependencies.md)
 - [Read the project license](../LICENSE)
