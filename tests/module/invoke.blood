@@ -75,6 +75,7 @@ priv fn exercise_calls(mode: str, port: u32) -> bool
     if mode == "lifetime" { return lifetime(port, 8)? }
     if mode == "lifetime-long" { return lifetime(port, 100)? }
     let options = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+    if mode == "boundaries" { return boundaries(port)? }
     let c = azure_iot.from_environment(azure_iot.Options { max_pending: 2, receive_methods: true })?
     errdefer azure_iot.close_quiet(move c)
     loop {

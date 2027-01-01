@@ -28,7 +28,7 @@ from edge_peer import (
     require,
     take,
 )
-from method_peer import gateway
+from method_peer import boundary_string, gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = bytes(range(256))
@@ -307,6 +307,98 @@ def overflow(lab, app):
             pass
         finish(child)
         require(not peer.acks, "acknowledged a refused input")
+
+
+def input_boundaries(lab, app):
+    with lab.run(app, "input-boundaries") as child:
+        for version in (1, 2):
+            with lab.accept() as peer:
+                peer.connack()
+                snapshot = json.dumps({"desired": {"$version": version}}).encode()
+                twin_request(peer, GET, 200, snapshot)
+                if version == 1:
+                    while DESIRED + "#" not in peer.subscriptions:
+                        require(peer.receive() is None, "unexpected twin request")
+                    for i in range(3):
+                        data = json.dumps({"$version": i + 2}).encode().ljust(131071 + i)
+                        peer.publish(DESIRED + "?$version=" + str(i + 2), data)
+                try:
+                    while True:
+                        require(peer.receive() is None, "unexpected publication on twin close")
+                except (EOFError, ConnectionResetError):
+                    pass
+        for row in range(3):
+            with lab.accept() as peer:
+                peer.ready()
+                for i in range(3):
+                    props = dict(SOURCE)
+                    if row == 1:
+                        # Seven NULs, three six-byte fields and one key/value pair.
+                        props["k"] = "%" * (16355 + i)
+                    if row == 2:
+                        props.update({f"k{j}": "v" for j in range(63 + i)})
+                    peer.input(b"*" * (262143 + i if row == 0 else 1), props, mid=i + 1)
+                    if i < 2:
+                        while len(peer.acks) <= i:
+                            require(peer.receive() is None, "unexpected input response")
+                try:
+                    while True:
+                        require(peer.receive() is None, "forwarded over-budget input")
+                except (EOFError, ConnectionResetError):
+                    pass
+                require(peer.acks == [1, 2], "wrong input admission or overflow settlement")
+        with lab.accept() as peer:
+            peer.ready()
+            peer.input(b"*", {**SOURCE, "empty": ""})
+            peer.ack(output(peer, b"*", {}))
+            require(peer.acks == [7], "reopen failed")
+            finish(child)
+
+
+def boundaries(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "boundaries", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1}}')
+        for size in (262138, 262139):
+            peer.ack(output(peer, b"*" * size, {}))
+        for size in (16375, 16376):
+            topic, body, mid = peer.publication()
+            require(topic == TELEMETRY + "v=" + "%25" * size and not body, "wrong escaped topic")
+            peer.ack(mid)
+        for count in (63, 64):
+            peer.ack(output(peer, b"", {f"k{i}": "" for i in range(count)}))
+        for size in (127, 128):
+            peer.ack(output(peer, b"", {"$.on": "n" * size}))
+        peer.ack(output(peer, b"", {}))
+        for size in (131071, 131072):
+            twin_request(peer, REPORT, 204, b"", b'{"v":' + boundary_string(size - 6) + b"}")
+        twin_request(peer, REPORT, 204, b"", b"{}")
+        for version, size in enumerate((131071, 131072, 131073, 0), 2):
+            data = json.dumps({"desired": {"$version": version}}).encode()
+            twin_request(peer, GET, 200, data.ljust(size))
+        # The client publishes only after the last HTTPS result has drained.
+        for size in (245759, 245760):
+            peer.ack(output(peer, b"*" * size, {"v": "%" * 16376}))
+        peer.ack(output(peer, b"*", {}))
+        require(server.requests == 8, "wrong number of accepted method calls")
+        for size in (127, 128):
+            payload = boundary_string(131071 + size - 127)
+            call(peer, "r" * size, size, payload)
+            reply(peer, size, 200, payload)
+        for name, payload, status in [
+            ("r" * 129, b"null", 400),
+            ("bad", boundary_string(131073), 413),
+            ("bad", b"", 400),
+        ]:
+            call(peer, name, status, payload)
+            reply(peer, status, status)
+        call(peer, "recover", 7, b"null")
+        reply(peer, 7, 200, b"null")
+        finish(child)
 
 
 def multi(lab, app):
@@ -851,6 +943,8 @@ SCENARIOS = {
     "invoke-bundle": (lambda lab, app: invoke_refused(lab, app, "bundle"), "exercise"),
     "invoke-close": (invoke_close, "exercise"),
     "invoke-paused": (invoke_paused, "exercise"),
+    "invoke-boundaries": (boundaries, "exercise"),
+    "input-boundaries": (input_boundaries, "exercise"),
     "method-opt-out": (method_opt_out, "exercise"),
     **{
         mode: (lambda lab, app, mode=mode: subscription_recovery(lab, app, mode), "exercise")
