@@ -1,2 +1,10 @@
-# azure-iot-sdk-blood
-An independent SDK for building Azure IoT Edge modules in Blood.
+# Azure IoT SDK for Blood
+
+An independent, community-developed project for building Azure IoT Edge modules
+in Blood. The project is unaffiliated with Microsoft.
+
+The repository is in its initial setup phase. There is no SDK release yet.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
