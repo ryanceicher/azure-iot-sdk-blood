@@ -72,7 +72,10 @@ priv fn invoke_both(mut c: azure_iot.ModuleClient, options: azure_iot.InvokeOpti
 
 priv fn exercise_calls(mode: str, port: u32) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if mode == "lifetime" { return lifetime(port, 8)? }
+    if mode == "lifetime-long" { return lifetime(port, 100)? }
     let options = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+    if mode == "boundaries" { return boundaries(port)? }
     let c = azure_iot.from_environment(azure_iot.Options { max_pending: 2, receive_methods: true })?
     errdefer azure_iot.close_quiet(move c)
     loop {
@@ -81,6 +84,7 @@ priv fn exercise_calls(mode: str, port: u32) -> bool
     }
     match mode {
         "invoke" => invoke_both(mut c, options)?,
+        "rotate-https" => rotated_https(mut c, options)?,
         "invoke-failures" => {
             expect_failure(mut c, options, "missing", .Gateway { status: 404 })?
             expect_failure(mut c, options, "unauthorized", .Gateway { status: 401 })?

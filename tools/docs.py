@@ -13,6 +13,7 @@ from repo import git, staged_paths
 REPORT = "https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new"
 TEMPLATE = ".github/pull_request_template.md"
 FORMS = {
+    "question": {"environment", "question"},
     "bug": {"environment", "reproduction", "observed", "expected"},
     "feature": {"need", "scope", "proof"},
     "work-item": {"job", "scope", "exclusions", "proof"},
@@ -73,6 +74,14 @@ def check_links(pages, paths):
         raise ValueError(f"Link {min(unlinked)!a} from {index}")
 
 
+def has_report_link(text):
+    return any(
+        part.type == "link_open" and part.attrGet("href") == REPORT
+        for token in MARKDOWN.parse(text)
+        for part in token.children or ()
+    )
+
+
 def check_forms():
     config = yaml.safe_load(staged(".github/ISSUE_TEMPLATE/config.yml"))
     if config["blank_issues_enabled"] is not False or not any(
@@ -81,6 +90,11 @@ def check_forms():
         raise ValueError("Restore the private reporting link and issue form chooser")
     for name, expected in FORMS.items():
         form = yaml.safe_load(staged(f".github/ISSUE_TEMPLATE/{name}.yml"))
+        if not any(
+            item["type"] == "markdown" and has_report_link(item["attributes"]["value"])
+            for item in form["body"]
+        ):
+            raise ValueError(f"Restore the private reporting link in {name}.yml")
         ids = []
         for item in form["body"]:
             if item["type"] == "markdown":
@@ -128,7 +142,7 @@ def main():
         if not pages.get(name, "").strip():
             raise ValueError(f"Restore {name} and stage it")
     check_links(pages, paths)
-    if REPORT not in pages["SECURITY.md"]:
+    if not has_report_link(pages["SECURITY.md"]):
         raise ValueError("Restore the private reporting link in SECURITY.md")
     check_forms()
     check_template(pages[TEMPLATE])

@@ -1,0 +1,68 @@
+namespace exercise
+
+// Report only monotonic elapsed times. The supervisor measures stop latency
+// independently, including when this owner cannot get control back.
+priv fn measure_workload(mode: str, port: u32) -> bool
+    needs { azure_iot.Edge, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    let c = azure_iot.from_environment(azure_iot.Options { receive_inputs: true }) catch {
+        e => {
+            let elapsed = timer.elapsed_ms()
+            std.sys.Stdio.eprintln("open $elapsed")
+            return mode == "delay-trust-timeout" && e == .WorkloadUnavailable
+        },
+    }
+    errdefer azure_iot.close_quiet(move c)
+    let opened = timer.elapsed_ms()
+    let deadline = mode == "delay-invoke"
+    let call: Option<azure_iot.OperationId> = .None
+    if deadline {
+        // The first poll must progress this call and the initial MQTT sign.
+        let short = azure_iot.InvokeOptions { gateway_port: port, deadline_seconds: 1 }
+        call = .Some(c.invoke(.Device { device: "leaf" }, "late", "{}", short)?)
+    }
+    let expired = false
+    let longest: u64 = 0
+    let sent: Option<azure_iot.OperationId> = .None
+    let recovered: Option<azure_iot.OperationId> = .None
+    let delivered = false
+    loop {
+        let step = std.time.Timer.start()
+        let event = c.poll()?
+        let elapsed = step.elapsed_ms()
+        if elapsed > longest { longest = elapsed }
+        let .Some(item) = event else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match item {
+            .Connected => {},
+            .MethodFailed { id, reason } => {
+                assert deadline && !expired && call == .Some(id) && reason == .TimedOut
+                assert longest >= 1000 && c.pending() == 0 && c.pending_bytes() == 0
+                expired = true
+            },
+            .Input { message, .. } => {
+                assert sent.is_none() && (!deadline || expired)
+                sent = .Some(c.send(message)?)
+            },
+            .Delivery { id, outcome } => {
+                assert sent == .Some(id) && outcome == .Acknowledged && !delivered
+                delivered = true
+                if !deadline { break }
+                let opts = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+                recovered = .Some(c.invoke(.Device { device: "leaf" }, "read", "{}", opts)?)
+            },
+            .MethodResult { id, status, payload } => {
+                assert recovered == .Some(id) && status == 404 && payload == "null"
+                break
+            },
+            _ => fail .NativeFailure,
+        }
+    }
+    let stop = std.time.Timer.start()
+    let result = azure_iot.close(move c)
+    let closed = stop.elapsed_ms()
+    std.sys.Stdio.eprintln("open $opened poll $longest close $closed")
+    delivered && result.error.is_none() && result.unread.is_empty() && result.unconfirmed.is_empty()
+}

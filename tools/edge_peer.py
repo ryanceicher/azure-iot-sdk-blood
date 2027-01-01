@@ -158,13 +158,13 @@ class Lab:
             conn.settimeout(6)
             with self.tls.wrap_socket(conn, server_side=True) as sock:
                 peer = Peer(sock)
-                peer.connect(self.workload.signatures)
+                peer.connect(self.workload.signatures, self.workload.digest)
                 self.sessions.append(peer.stats)
                 yield peer
 
 
 @contextlib.contextmanager
-def laboratory():
+def laboratory(*, socket_dir=None):
     # The LL backend fixes the MQTT port. Bind before launching any child.
     with (
         tempfile.TemporaryDirectory(prefix="blood-edge-", dir="/tmp") as temp,
@@ -177,7 +177,7 @@ def laboratory():
             raise RuntimeError("verification needs a free 127.0.0.1:8883") from exc
         s.listen()
         folder = Path(temp)
-        with UnixServer(str(folder / "edge.sock"), Workload) as server:
+        with UnixServer(str((socket_dir or folder) / "edge.sock"), Workload) as server:
             server.failed = False
             server.trust_requests = 0
             server.digest = DIGEST
@@ -217,11 +217,13 @@ def remaining(n):
 class Peer:
     def __init__(self, sock):
         self.sock = sock
+        self.batch = None
         self.subscriptions = set()
         self.acks = []
         self.stats = {
             "tls": sock.version(),
             "mqtt": "3.1.1",
+            "subscription_filters": 0,
             "pubacks_from_client": self.acks,
             "pubacks_from_peer": [],
             "publications": [],
@@ -247,7 +249,7 @@ class Peer:
                 return op, self.read(n)
         raise ValueError("malformed MQTT length")
 
-    def connect(self, signatures):
+    def connect(self, signatures, expected_digest=DIGEST):
         op, data = self.packet()
         protocol, rest = take(data)
         require(op == 16 and protocol == b"MQTT" and rest[0] == 4, "expected MQTT 3.1.1")
@@ -259,28 +261,52 @@ class Peer:
         require(user.decode().startswith(HUB + "/" + IDENTITY + "/?api-version="), "wrong username")
         scheme, fields = password.decode().split(" ", 1)
         token = dict(parse_qsl(fields, strict_parsing=True))
-        require(scheme == "SharedAccessSignature" and token.get("sig") == DIGEST, "wrong signer")
+        require(
+            scheme == "SharedAccessSignature" and token.get("sig") == expected_digest,
+            "wrong signer",
+        )
         require((token["sr"], token["se"]) in signatures, "CONNECT did not use workload signature")
 
     def connack(self, status=0, *, resumed=False):
+        self.stats["session_present"] = resumed
         self.sock.sendall(bytes([32, 2, int(resumed), status]))
 
-    def subscribe(self, data):
+    def subscribe(self, data, *, acknowledge=True):
         require(len(data) > 2, "empty subscription")
         rest = data[2:]
         qos = bytearray()
         while rest:
             name, rest = take(rest)
             require(rest and rest[0] <= 1, "bad subscription QoS")
+            self.stats["subscription_filters"] += 1
             self.subscriptions.add(name.decode())
             qos.append(rest[0])
             rest = rest[1:]
-        self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
+        if acknowledge:
+            self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
+
+    @contextlib.contextmanager
+    def together(self):
+        # Deliver several packets in a single TLS write so one work step can
+        # queue the stop request, an error and an operation completion.
+        require(self.batch is None, "nested packet batch")
+        self.batch = bytearray()
+        try:
+            yield
+            self.sock.sendall(self.batch)
+        finally:
+            self.batch = None
+
+    def emit(self, data):
+        if self.batch is None:
+            self.sock.sendall(data)
+        else:
+            self.batch.extend(data)
 
     def publish(self, topic, body, mid=0):
         raw = topic.encode()
         data = struct.pack(">H", len(raw)) + raw + (struct.pack(">H", mid) if mid else b"") + body
-        self.sock.sendall(bytes([50 if mid else 48]) + remaining(len(data)) + data)
+        self.emit(bytes([50 if mid else 48]) + remaining(len(data)) + data)
 
     def input(self, body, properties, name="input1", mid=7):
         require(INPUTS in self.subscriptions, "input subscription missing")
@@ -289,7 +315,7 @@ class Peer:
 
     def ack(self, mid):
         require(mid != 0, "expected a QoS 1 publish")
-        self.sock.sendall(b"\x40\x02" + struct.pack(">H", mid))
+        self.emit(b"\x40\x02" + struct.pack(">H", mid))
         self.stats["pubacks_from_peer"].append(mid)
 
     def receive(self):

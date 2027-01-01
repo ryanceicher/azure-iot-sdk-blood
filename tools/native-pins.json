@@ -1,0 +1,107 @@
+{
+  "sources": {
+    ".": {
+      "origin": "https://github.com/Azure/azure-iot-sdk-c.git",
+      "revision": "97cb2a98767a101d7bfeb51436bd838727d7eef1",
+      "archives": [
+        "iothub_client",
+        "iothub_client_mqtt_transport",
+        "prov_auth_client",
+        "hsm_security_client"
+      ],
+      "license_sha256": "be2e9913fad9ff33607287c728f392579e2a6cc83e51b203ef6274c41db02ee7"
+    },
+    "c-utility": {
+      "origin": "https://github.com/Azure/azure-c-shared-utility.git",
+      "revision": "c25e600c3fa42176323da919a1bd17dc2cc05d95",
+      "archives": [
+        "aziotsharedutil"
+      ],
+      "license_sha256": "be2e9913fad9ff33607287c728f392579e2a6cc83e51b203ef6274c41db02ee7"
+    },
+    "deps/azure-macro-utils-c": {
+      "origin": "https://github.com/Azure/macro-utils-c.git",
+      "revision": "045636acd64c0edf67c1b07fcfc0901d0ecfbd64",
+      "archives": [
+        "macro_utils_c"
+      ],
+      "license_sha256": "be2e9913fad9ff33607287c728f392579e2a6cc83e51b203ef6274c41db02ee7"
+    },
+    "deps/c-build-tools": {
+      "origin": "https://github.com/Azure/c-build-tools",
+      "revision": "b26bcf4a6a8eda025b1dce0a6bbfe02e2f7bb4e5",
+      "archives": [],
+      "license_sha256": "27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0"
+    },
+    "deps/c-logging": {
+      "origin": "https://github.com/Azure/c-logging",
+      "revision": "504e7d4765adc718957cb32cf7699d9e9272c727",
+      "archives": [
+        "c_logging_v2",
+        "c_logging_v2_core"
+      ],
+      "license_sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+    },
+    "deps/c-testrunnerswitcher": {
+      "origin": "https://github.com/Azure/c-testrunnerswitcher",
+      "revision": "12b55906ad741486009d945e1994d162c5c6f987",
+      "archives": [],
+      "license_sha256": null
+    },
+    "deps/ctest": {
+      "origin": "https://github.com/Azure/ctest",
+      "revision": "21e4419addf42eb280964d480a1918e458e235f2",
+      "archives": [],
+      "license_sha256": "be2e9913fad9ff33607287c728f392579e2a6cc83e51b203ef6274c41db02ee7"
+    },
+    "deps/parson": {
+      "origin": "https://github.com/kgabis/parson.git",
+      "revision": "ec53fb6528b45811df9db0db22cab96a94a96a11",
+      "archives": [
+        "parson"
+      ],
+      "license_sha256": "ea4347d6cdbf46b37f436d02150fc7c4167280e8d0c3269b5d61ef1d0a002542"
+    },
+    "deps/uhttp": {
+      "origin": "https://github.com/Azure/azure-uhttp-c.git",
+      "revision": "a26f2948556bd1f817fd1eac7c02f2554bfe2244",
+      "archives": [
+        "uhttp"
+      ],
+      "license_sha256": "27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0"
+    },
+    "deps/umock-c": {
+      "origin": "https://github.com/Azure/umock-c",
+      "revision": "e54b586e00f26f36f8f96e389738b8c798ad6fb7",
+      "archives": [],
+      "license_sha256": "c544adf8f0d43453d9fdf6c11da19605d12d89806a7870653169b8cc97f5bb53"
+    },
+    "provisioning_client/deps/RIoT": {
+      "origin": "https://github.com/Microsoft/RIoT.git",
+      "revision": "f6bebff2f5a68f5bc18d23ed164800db33b7d2a4",
+      "archives": [],
+      "license_sha256": "27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0"
+    },
+    "provisioning_client/deps/utpm": {
+      "origin": "https://github.com/Azure/azure-utpm-c.git",
+      "revision": "2b92a93b24b6052ba4eb06d000aa118f765b6a83",
+      "archives": [],
+      "license_sha256": "dea9265341829002e2c23a7372393eb2ed6e26085fb623f38a4ba0af833f30a6"
+    },
+    "uamqp": {
+      "origin": "https://github.com/Azure/azure-uamqp-c.git",
+      "revision": "49b6cf5d51b5fccd8d3961d1d4a1c5cfcf39e9a5",
+      "archives": [],
+      "license_sha256": "be2e9913fad9ff33607287c728f392579e2a6cc83e51b203ef6274c41db02ee7"
+    },
+    "umqtt": {
+      "origin": "https://github.com/Azure/azure-umqtt-c.git",
+      "revision": "7bd43b9792ad39036ec25b5763277ba01f04bb19",
+      "archives": [
+        "umqtt"
+      ],
+      "license_sha256": "e20720a5b922db4e2742c71fbe1bbf5259ee4cf84aebcc6f9b64165a3d4f9e4f"
+    }
+  },
+  "third_party_notice_sha256": "f5d69e522ae7d5363e7dd6b0d78142a703d8f8576c8926c336c8443c6dea4d7f"
+}

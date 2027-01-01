@@ -1,0 +1,97 @@
+namespace exercise
+
+priv fn mixed_event(mut c: azure_iot.ModuleClient) -> azure_iot.Event
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    loop {
+        if c.poll()? is .Some(event) { return move event }
+        std.time.sleep(std.time.millis(3))
+    }
+}
+
+// Hold the inbound request across a full queue and finish out of order.
+priv fn mixed_round(mut c: azure_iot.ModuleClient, opts: azure_iot.InvokeOptions)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let .Method { request } = mixed_event(mut c)? else { fail .NativeFailure }
+    assert request.name == "relay"
+    let .Input { message, .. } = mixed_event(mut c)? else { fail .NativeFailure }
+    let sent = c.send(message)?
+    let read = c.get_twin()?
+    let patch = c.report("{}")?
+    let call = c.invoke(.Device { device: "leaf" }, "read", "{}", opts)?
+    assert sent.number() == 1 && read.number() == 2 && patch.number() == 3 && call.number() == 4
+    assert c.pending() == 4 && (try c.report("{}")) == .Err(.Backpressure)
+    let ack = false
+    let snapshot = false
+    let reported = false
+    let result = false
+    let remaining: u64 = 4
+    while remaining > 0 {
+        let bytes = c.pending_bytes()
+        match mixed_event(mut c)? {
+            .Delivery { id, outcome } => {
+                assert !ack && id == sent && outcome == .Acknowledged
+                ack = true
+            },
+            .Twin { id, update } => {
+                assert !snapshot && id == .Some(read) && update.version == 2
+                snapshot = true
+            },
+            .Reported { id, status } => {
+                assert !reported && id == patch && status == 204
+                reported = true
+            },
+            .MethodResult { id, status, payload } => {
+                assert !result && id == call && status == 404 && payload == "null"
+                result = true
+            },
+            _ => fail .NativeFailure,
+        }
+        remaining -= 1
+        assert c.pending() == remaining && c.pending_bytes() < bytes
+    }
+    assert ack && snapshot && reported && result && c.pending_bytes() == 0
+    c.respond(request, 200)?
+    assert (try c.respond(request, 200)) == .Err(.MethodExpired)
+}
+
+priv fn lifetime(port: u32, cycles: u64) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let opts = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+    let config = azure_iot.Options {
+        receive_methods: true, receive_inputs: true, watch_twin: true, max_pending: 4,
+        max_incoming: 3, max_incoming_bytes: 1024, method_timeout_seconds: 2,
+    }
+    for cycle in 0..cycles {
+        let c = azure_iot.from_environment(config)?
+        errdefer azure_iot.close_quiet(move c)
+        let .Connected = mixed_event(mut c)? else { fail .NativeFailure }
+        let .Twin { id, update } = mixed_event(mut c)? else { fail .NativeFailure }
+        assert id.is_none() && update.version == 1
+        if cycle == 0 {
+            let .Method { request } = mixed_event(mut c)? else { fail .NativeFailure }
+            assert request.name == "expire"
+            mixed_round(mut c, opts)?
+            assert (try c.respond(request, 200)) == .Err(.MethodExpired)
+        } else { mixed_round(mut c, opts)? }
+        let pending = c.send(azure_iot.Message { body: [42] })?
+        let blocked = c.invoke(.Device { device: "leaf" }, "close", "{}", opts)?
+        assert pending.number() == 5 && blocked.number() == 6 && c.pending() == 2
+        let reserved = c.pending_bytes()
+        let .Method { request: held } = mixed_event(mut c)? else { fail .NativeFailure }
+        assert held.name == "hold"
+        if cycle % 2 == 0 {
+            let .Method { request: ready } = mixed_event(mut c)? else { fail .NativeFailure }
+            assert ready.name == "sync"
+            c.respond(ready, 200)?
+            let .Disconnected { .. } = mixed_event(mut c)? else { fail .NativeFailure }
+            assert (try c.respond(held, 200)) == .Err(.MethodExpired)
+        }
+        let report = azure_iot.close(move c)
+        assert report.error.is_none() && report.unread.is_empty() && report.unconfirmed.len() == 2
+        let a = report.unconfirmed[0]
+        let b = report.unconfirmed[1]
+        assert a.id == pending && a.operation == .Send && b.id == blocked && b.operation == .Invoke
+        assert a.bytes + b.bytes == reserved
+    }
+    true
+}

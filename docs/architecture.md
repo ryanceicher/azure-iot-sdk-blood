@@ -90,7 +90,8 @@ the adapter uses the same [core LL constructor](https://github.com/Azure/azure-i
 and its extended inbound callback. This is an **internal, revision-specific**
 C API. No private struct layout is assumed. Recheck the callback, the MQTT
 transport and the [response ownership rules](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L3512-L3545)
-before changing the pin or adding a transport.
+before changing the pin or adding a transport. Repeat the
+[adapter lifetime checks](lifetime.md) whenever this boundary changes.
 
 The callback copies the name and body and retains the opaque method handle.
 Each request receives a process-unique token. The owner removes the handle
@@ -102,8 +103,18 @@ deadline is cooperative. MQTT replies are QoS 0 and are never replayed.
 
 On disconnect the adapter releases queued calls before reserving room for
 the connection event. The pinned [telemetry timeout path](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2489-L2520)
-can reconnect without restoring subscription flags. After the next CONNACK
-the adapter resets the method registration to force a new SUBSCRIBE.
+can reconnect without restoring subscription flags. The native build applies
+a [local transport patch](../tools/restore-topics.patch) to the disposable
+pinned source. Only that layer can inspect CONNACK's session-present bit.
+On a fresh session it schedules the existing input, twin reply, desired
+patch and method filters and waits for a new twin response SUBACK before
+sending pending reads. A resumed session retains the broker's filters and
+any already scheduled work. If a second timeout interrupts the replacement
+SUBSCRIBE before SUBACK, the transport retries those active filters even
+on a retained session. Session presence alone cannot confirm installation. No callback registration is toggled. The patch
+digest is part of the local build stamp. Move an old `dist/native/sdk`
+aside and run `make setup-native` again when the stamp changes. Recheck
+this patch on a pin update and remove it when upstream covers both paths.
 
 The broker can restore subscriptions after a crash. On graceful close we
 request a method unsubscribe. When methods are disabled we copy the pinned
@@ -148,8 +159,25 @@ The [workload adapter](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767
 performs synchronous requests with a 60-second time check. The local signer
 checks the requested key, algorithm, module scope and expiry, then returns a
 synthetic digest. It demonstrates the call path and use of the response.
-Live authorization, long-running SAS renewal and trust rotation remain
-unverified. Close and reopen to retrieve a new trust bundle.
+Live authorization and device certificate rollout remain unverified.
+[The rotation rehearsal](../tools/check_rotation.py) uses disposable trust
+anchors and a synthetic signer. MQTT reads trust on open. After a trust
+change, drain what can be confirmed, close and reopen to retrieve a new
+bundle. Reconnecting the existing handle does not reload it. The fixture
+checks the original endpoint, rejects the replacement with the old bundle
+and confirms an input and output after reopening. HTTPS requests fetch
+trust independently per call. The same client rejects an untrusted endpoint
+before sending HTTP and succeeds after the workload supplies the new bundle.
+
+The pinned [authorization default](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_authorization.c#L24-L36)
+is 3,600 seconds. The [MQTT work loop](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2899-L2936)
+disconnects after 80 percent of that interval, about 48 minutes with
+regular polling. An expired-token event can precede successful automatic
+recovery. Keep polling and handle failures and pending IDs. A workload
+outage can delay recovery beyond the nominal interval. The release test
+requires this event, a new signed expiry and digest, and working subscriptions after
+one rejected signing request. See the
+[real-duration procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md#authentication-rehearsal).
 
 The C SDK marks a [connection attempt](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2731-L2787)
 only after signing succeeds. A failed signer can therefore receive a request
@@ -179,3 +207,49 @@ The timeout case withholds PUBACK across the resend and observes both
 continue polling for a late result or close with uncertainty. A caller
 deadline cannot interrupt an in-progress native call. Use a separate process
 if a hard external deadline is essential.
+
+## Workload stalls and process supervision
+
+Use a supervised process if stop latency matters. One thread owns the client.
+Neither the example's 15 s loop deadline nor another task on that thread
+can interrupt a synchronous native call. A second thread must never close
+or free a client while the owner is busy. The backend checks elapsed wall
+time between work steps. A blocked step or a wall clock adjustment can delay
+that check indefinitely. Treat the following as measurements, never upper
+bounds for a deployment.
+
+Run `make sdk-build` and then
+`python3 -E -s -B tools/check_stalls.py --timeouts` on Linux AMD64 with
+loopback port 8883 free. This uses disposable processes, a Unix socket
+and synthetic MQTT and HTTPS peers. Short cases run in `make sdk-check`.
+The two optional silent peers add about two minutes. Each short case has
+a 20 s watchdog, each silent timeout case has 82 s. The JSON reports
+monotonic elapsed times in milliseconds, outcomes and request counts.
+
+| Withheld response | Observed on Linux AMD64 with the pinned backend |
+| --- | --- |
+| Trust bundle delayed 1.4 s | Construction took 1.40 s. The longest poll took 3 ms. Input and output then succeeded. |
+| Signing delayed 1.4 s and three HTTP 500s | One poll took 1.40 s. The shortest interval between sign starts was 103 ms. Attempt four connected and forwarded. |
+| Silent trust peer | Construction failed with `WorkloadUnavailable` after 60.92 s without signing. A new process retrieved trust and forwarded. |
+| Silent signer | One poll took 60.53 s. Signing retried and the same client forwarded. |
+| Stop during either silent request | The default SIGTERM action stopped the test process in about 1 ms. The peer observed EOF and a replacement process forwarded. |
+
+A one-second outbound method expired during a 1.4 s MQTT signing step.
+The first poll could already start the method's own trust request. On
+resuming, the client returned one `MethodFailed` with `TimedOut` and released
+both reservations. No new request for that operation reached the workload
+peer or the gateway after expiry. A fresh call reached the peer and returned
+HTTP 200 with application status 404. An earlier request already sent to
+a target may still have taken effect. Expiry is processed before the next
+MQTT step. Another blocking signing attempt in that step can still delay
+delivery of the queued timeout event to the caller.
+
+For orderly stop, stop accepting new work, poll to a chosen drain deadline,
+then close on the owner thread. Measured close after recovery took about
+50 ms. Set a separate supervisor deadline for the **whole** interval,
+including construction and close. If the owner stops responding, terminate
+the isolated process, escalate to SIGKILL after a bounded grace period if
+needed, and wait for exit before starting a new instance with backoff.
+Forced termination skips cleanup. Record outstanding work outside the
+process, reconcile uncertain effects before retrying and use idempotent
+operations. There is no in-process hard stop guarantee.

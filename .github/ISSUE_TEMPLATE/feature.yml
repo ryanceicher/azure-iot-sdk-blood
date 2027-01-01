@@ -3,7 +3,7 @@ description: Explain a use case and how to demonstrate the required behavior.
 body:
   - type: markdown
     attributes:
-      value: Use synthetic examples only. Keep credentials and private data out of public issues.
+      value: Use synthetic examples only. Use [private reporting](https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new) for vulnerabilities. Keep credentials and private data out of public issues.
   - type: textarea
     id: need
     attributes:

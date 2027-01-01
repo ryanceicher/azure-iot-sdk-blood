@@ -1,0 +1,215 @@
+namespace worker
+
+// One SDK reservation, one extra input, and the latest desired setting.
+// The owner keeps polling even when the peer is slow to acknowledge work.
+priv struct State {
+    connected: bool = false,
+    synced: bool = false,
+    threshold: Option<u64> = .None,
+    refresh: bool = false,
+    dirty: bool = false,
+    last_report: bool = false,
+    reading: Option<azure_iot.OperationId> = .None,
+    reporting: Option<azure_iot.OperationId> = .None,
+    sending: Option<azure_iot.OperationId> = .None,
+    deferred: Option<azure_iot.Message> = .None,
+    stop_ms: Option<u64> = .None,
+}
+
+priv fn setting(update: azure_iot.TwinUpdate) -> Option<u64> {
+    let .Ok(doc) = try std.json.Doc.parse(update.json) else { return .None }
+    let root = doc.root()
+    if update.kind == .Full {
+        let .Some(desired) = root.get("desired") else { return .None }
+        let .Some(field) = desired.get("threshold") else { return .None }
+        return field.as_u64()
+    }
+    let .Some(field) = root.get("threshold") else { return .None }
+    field.as_u64()
+}
+
+priv fn apply(mut state: State, update: azure_iot.TwinUpdate) needs { std.sys.Stdio } {
+    match update.sequence {
+        .Stale => {
+            std.sys.Stdio.eprintln("Ignored stale update")
+            return
+        },
+        .Gap => {
+            state.synced = false
+            state.refresh = true
+            return
+        },
+        .Snapshot => {
+            state.synced = true
+            state.refresh = false
+        },
+        .Next => {},
+    }
+    if setting(update) is .Some(value) && value <= 255 {
+        state.threshold = .Some(value)
+        state.dirty = true
+        std.sys.Stdio.eprintln("Applied $value")
+        return
+    }
+    // This example watches only threshold. Keep the last valid value.
+    std.sys.Stdio.eprintln("No valid threshold")
+}
+
+priv fn submit(mut client: azure_iot.ModuleClient, mut state: State)
+    needs { azure_iot.Edge, std.sys.Stdio } fails { azure_iot.Error } {
+    if !state.connected || client.pending() != 0 { return }
+    if state.refresh {
+        state.reading = .Some(client.get_twin()?)
+        std.sys.Stdio.eprintln("Requested snapshot")
+        return
+    }
+    if !state.synced { return }
+    // Alternate when both queues have work, even under a stream of patches.
+    let input_due = state.last_report && state.deferred.is_some()
+    if state.dirty && !input_due && state.threshold is .Some(value) {
+        let id = client.report("{\"threshold\":$value}")?
+        state.reporting = .Some(id)
+        state.dirty = false
+        state.last_report = true
+        return
+    }
+    if state.deferred is .Some(message) {
+        state.sending = .Some(client.send_to_output("output1", message)?)
+        state.last_report = false
+        state.deferred = .None
+    }
+}
+
+priv fn forward(mut client: azure_iot.ModuleClient, mut state: State, move message: azure_iot.Message)
+    needs { azure_iot.Edge, std.sys.Stdio } fails { azure_iot.Error } {
+    let .Some(limit) = state.threshold else { return }
+    if !state.synced || message.body.is_empty() || message.body[0].to_u64() < limit { return }
+    if state.deferred.is_some() {
+        std.sys.Stdio.eprintln("Input buffer full")
+        return
+    }
+    let id = client.send_to_output("output1", message) catch {
+        azure_iot.Error.Backpressure => {
+            state.deferred = .Some(move message)
+            std.sys.Stdio.eprintln("Deferred input")
+            return
+        },
+        e => fail e,
+    }
+    state.sending = .Some(id)
+    state.last_report = false
+}
+
+// Every terminal result goes through the same path, including results
+// already queued when an error or the drain deadline ends the poll loop.
+priv fn record(event: azure_iot.Event) needs { std.sys.Stdio } {
+    match event {
+        .Twin { id: .Some(read), update } => {
+            let n = read.number()
+            if update.sequence == .Stale { std.sys.Stdio.eprintln("Read $n stale") }
+            else { std.sys.Stdio.eprintln("Read $n completed") }
+        },
+        .TwinFailed { id: .Some(read) } => {
+            let n = read.number()
+            std.sys.Stdio.eprintln("Read $n failed")
+        },
+        .TwinFailed { id: .None } => std.sys.Stdio.eprintln("Unsolicited twin failed"),
+        .Reported { id, status } => {
+            let n = id.number()
+            if status >= 200 && status < 300 { std.sys.Stdio.eprintln("Report $n confirmed") }
+            else { std.sys.Stdio.eprintln("Report $n rejected, status $status") }
+        },
+        .Delivery { id, outcome } => {
+            let n = id.number()
+            if outcome == .Acknowledged { std.sys.Stdio.eprintln("Send $n acknowledged") }
+            else { std.sys.Stdio.eprintln("Send $n ended: $outcome") }
+        },
+        _ => {},
+    }
+}
+
+priv fn serve(mut client: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock, std.sys.Stdio } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    let state = State {}
+    loop {
+        if state.stop_ms is .Some(start) {
+            if client.pending() == 0 { return true }
+            if timer.elapsed_ms() - start >= 1000 { return false }
+        } else {
+            submit(mut client, mut state)?
+        }
+        let .Some(event) = client.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        record(event)
+        match move event {
+            .Connected => { state.connected = true },
+            .Disconnected { .. } => {
+                state.connected = false
+                state.synced = false
+                state.refresh = true
+            },
+            .Twin { id, update } => {
+                if id.is_some() {
+                    if id != state.reading { return false }
+                    state.reading = .None
+                    if update.sequence == .Stale && !state.synced { return false }
+                }
+                if state.stop_ms.is_none() { apply(mut state, update) }
+            },
+            .Reported { id, status } => {
+                if state.reporting != .Some(id) || status < 200 || status >= 300 { return false }
+                state.reporting = .None
+            },
+            .Input { name, message, .. } if state.stop_ms.is_none() => {
+                if name == "stop" {
+                    state.stop_ms = .Some(timer.elapsed_ms())
+                    if state.deferred.is_some() { std.sys.Stdio.eprintln("Dropped deferred input") }
+                    std.sys.Stdio.eprintln("Draining")
+                } else if name == "input1" {
+                    forward(mut client, mut state, move message)?
+                }
+            },
+            .Delivery { id, outcome } => {
+                if state.sending != .Some(id) || outcome != .Acknowledged { return false }
+                state.sending = .None
+            },
+            .Overflow => fail .ReopenRequired,
+            .TwinFailed { .. } => return false,
+            _ => {},
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, azure_iot.Edge } {
+        let options = azure_iot.Options { receive_inputs: true, watch_twin: true, max_pending: 1 }
+        let client = azure_iot.from_environment(options) catch {
+            e => {
+                std.sys.Stdio.eprintln("Open failed: $e")
+                return 1
+            },
+        }
+        let drained = serve(mut client) catch {
+            e => {
+                std.sys.Stdio.eprintln("Worker failed: $e")
+                false
+            },
+        }
+        let report = azure_iot.close(move client)
+        for event in report.unread { record(event) }
+        for entry in report.unconfirmed {
+            let n = entry.id.number()
+            std.sys.Stdio.eprintln("Unconfirmed $n")
+        }
+        let unread = report.unread.len()
+        if !drained || unread != 0 || !report.unconfirmed.is_empty() || report.error.is_some() {
+            std.sys.Stdio.eprintln("Stopped early, unread $unread")
+            return 2
+        }
+        std.sys.Stdio.eprintln("Drained")
+        0
+    }
+}

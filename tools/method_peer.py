@@ -10,6 +10,12 @@ from urllib.parse import parse_qsl
 from edge_peer import DIGEST, HOST, HUB, IDENTITY, PREFIX, certificate, require
 
 
+def boundary_string(size):
+    data = json.dumps("☀\n" + "x" * (size - 7), ensure_ascii=False).encode()
+    require(len(data) == size, "wrong JSON byte length")
+    return data
+
+
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = False
 
@@ -17,7 +23,12 @@ class Gateway(http.server.ThreadingHTTPServer):
         conn, addr = super().get_request()
         self.attempts += 1
         conn.settimeout(4)
-        return self.context.wrap_socket(conn, server_side=True), addr
+        # Capture the expected failure on this connection. The next request
+        # can use a new trust bundle while the old handler is still exiting.
+        reject = self.bad_tls
+        sock = self.context.wrap_socket(conn, server_side=True)
+        sock.expect_rejection = reject
+        return sock, addr
 
     def handle_error(self, request, client_address):
         self.failed = True
@@ -29,7 +40,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             super().handle()
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             # Some TLS stacks reject the certificate after the server handshake.
-            if not self.server.bad_tls:
+            if not self.connection.expect_rejection:
                 raise
 
     def log_message(self, *args):
@@ -53,10 +64,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         require(self.path == f"/twins/{target}/methods?api-version=2020-09-30", "wrong path")
         require(name not in server.seen, "unexpected method retry")
         server.seen.add(name)
-        response, connect = (30, 0) if name == "slow" else (7, 2)
+        response, connect = (30, 0) if name in ("slow", "probe") else (7, 2)
         require(request["responseTimeoutInSeconds"] == response, "wrong response timeout")
         require(request["connectTimeoutInSeconds"] == connect, "wrong connect timeout")
-        if name == "echo":
+        if name in ("n" * 99, "n" * 100):
+            body = boundary_string(131071 + len(name) - 99)
+            require(request["payload"] == json.loads(body), "wrong boundary value")
+            self.reply(200, b'{"status":200,"payload":' + body + b"}")
+        elif name.startswith("envelope"):
+            case = int(name.removeprefix("envelope"))
+            if case == 4:
+                require(
+                    request["payload"] == json.loads(boundary_string(131072)), "wrong large request"
+                )
+                self.reply(413, b'{"error":"too large"}')
+                return
+            require(request["payload"] is None, "unexpected payload")
+            data = b'{"status":200,"payload":null}'
+            if case == 0:
+                data = b'{"status":200,"payload":' + boundary_string(131073) + b"}"
+            if 1 <= case <= 3:
+                data = data.ljust(132094 + case)
+            self.reply(200, data)
+        elif name == "echo":
             expected = {"values": [None, "☀", 12345678901234567890]}
             require(request["payload"] == expected, "wrong payload")
             require(server.release.wait(6), "blocked the MQTT loop")
@@ -64,6 +94,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 200,
                 '{"status":200,"payload":{"values":[null, "☀", 12345678901234567890]}}'.encode(),
             )
+        elif name == "probe":
+            require(request["payload"] == {}, "wrong example payload")
+            self.reply(200, b'{"status":200,"payload":null}')
+            server.accepted.set()
         elif name == "read":
             require(request["payload"] == {}, "wrong device payload")
             self.reply(200, b'{"status":404,"payload":null}')
@@ -72,6 +106,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             require(server.release.wait(6), "did not close an in-flight call")
         elif name == "slow":
             server.release.wait(4)
+        elif name in ("beforeRotation", "afterRotation"):
+            require(request["payload"] == {}, "wrong rotation probe")
+            self.reply(200, b'{"status":200,"payload":null}')
         elif name == "invalid":
             self.reply(200, b'{"status":200}')
         elif name == "oversize":
@@ -101,8 +138,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
-def gateway(lab, fault=None):
-    with Gateway((HOST, 0), Handler) as server:
+def gateway(lab, fault=None, *, port=0):
+    with Gateway((HOST, port), Handler) as server:
         server.attempts = server.requests = 0
         server.bad_tls = fault in ("trust", "hostname")
         server.context = lab.tls

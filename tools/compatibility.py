@@ -60,21 +60,37 @@ INVENTORY = {
 }
 
 
+LIMITED = {
+    "retry",
+    "input",
+    "read",
+    "method",
+    "default-method",
+    "desired",
+    "fallback",
+    "module-method",
+    "device-method",
+}
+
+
 def validate(text, results):
     table = text.split("## Member inventory\n", 1)[-1].split("\n## ", 1)[0]
     rows = [line for line in table.splitlines() if line.startswith("|")]
     seen = set()
     for row in rows[2:]:
         fields = [field.strip() for field in row.split("|")[1:-1]]
-        if len(fields) != 7 or not all(fields):
+        if len(fields) != 8 or not all(fields):
             raise ValueError("malformed compatibility row")
-        key, member, lines, _, _, level, cases = fields
+        key, member, lines, _, _, support, level, cases = fields
         if key not in INVENTORY or key in seen:
             raise ValueError(f"invalid or duplicate scenario {key}")
         seen.add(key)
         name, declarations, required = INVENTORY[key]
         if member != name or tuple(map(int, lines.split(","))) != declarations:
             raise ValueError(f"{key} has mismatched source declarations")
+        expected = "deferred" if required is None else "limited" if key in LIMITED else "supported"
+        if support != expected:
+            raise ValueError(f"{key} must be classified as {expected}")
         if level == "unverified" and cases == "-" and required is None:
             continue
         if level != "simulated" or not required:

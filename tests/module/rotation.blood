@@ -1,0 +1,137 @@
+namespace exercise
+
+// Two sessions on one handle. The second must be able to receive a twin,
+// handle a method, receive an input and complete a new telemetry operation.
+priv fn renewal(real: bool) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let opts = azure_iot.Options { receive_inputs: true, receive_methods: true, watch_twin: true }
+    let c = azure_iot.from_environment(opts)?
+    defer azure_iot.close_quiet(move c)
+    let timer = std.time.Timer.start()
+    let round: u64 = 0
+    let dropped = false
+    let expired = false
+    let snapshot = false
+    let patch = false
+    let sent: Option<azure_iot.OperationId> = .None
+    let delivered = false
+    let ping = false
+    while timer.elapsed_ms() < 3030000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(10))
+            continue
+        }
+        match move event {
+            .Connected => {
+                if round != 0 && (!dropped || (real && !expired)) { return false }
+                round += 1
+                if round > 2 { return false }
+                snapshot = false
+                patch = false
+                delivered = false
+                ping = false
+                sent = .None
+            },
+            .Disconnected { reason } => {
+                if round != 1 || !delivered || !ping { return false }
+                dropped = true
+                if reason == .TokenExpired { expired = true }
+            },
+            .Twin { id, update } => {
+                if id.is_some() { return false }
+                if update.sequence == .Snapshot && update.version == round * 2 - 1 && !snapshot {
+                    snapshot = true
+                } else if snapshot && !patch && update.sequence == .Next && update.version == round * 2 {
+                    patch = true
+                } else { return false }
+            },
+            .Input { name, message, .. } => {
+                if name == "done" {
+                    return round == 2 && ping && delivered && c.pending() == 0 && c.pending_bytes() == 0
+                }
+                if !patch || sent.is_some() || name != "input1" { return false }
+                sent = .Some(c.send(message)?)
+            },
+            .Delivery { id, outcome } => {
+                if delivered || sent != .Some(id) || outcome != .Acknowledged { return false }
+                delivered = true
+            },
+            .Method { request } => {
+                if !delivered || ping || request.name != "ping" { return false }
+                c.respond(request, 200, "{}")?
+                ping = true
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn reject_old_trust() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let old = azure_iot.from_environment()?
+    errdefer azure_iot.close_quiet(move old)
+    let rejected = wait_for_failure(mut old, "tls")?
+    let report = azure_iot.close(move old)
+    rejected && report.error.is_none() && report.unconfirmed.is_empty()
+}
+
+priv fn rotated_mqtt() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if !reject_old_trust()? { return false }
+
+    // A new handle must read the replacement bundle from the same workload.
+    let c = azure_iot.from_environment(azure_iot.Options { receive_inputs: true })?
+    defer azure_iot.close_quiet(move c)
+    let sent: Option<azure_iot.OperationId> = .None
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match event {
+            .Connected => {},
+            .Input { message, .. } if sent.is_none() => { sent = .Some(c.send(message)?) },
+            .Delivery { id, outcome } => return sent == .Some(id) && outcome == .Acknowledged,
+            _ => return false,
+        }
+    }
+}
+
+priv fn rotated_https(mut c: azure_iot.ModuleClient, options: azure_iot.InvokeOptions)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    for step in 0..3 {
+        loop {
+            let .Some(.Method { request }) = c.poll()? else {
+                std.time.sleep(std.time.millis(5))
+                continue
+            }
+            assert request.name == "rotate"
+            if step == 1 {
+                expect_failure(mut c, options, "tls", .Transport)?
+            } else {
+                let name = if step == 0 { "beforeRotation" } else { "afterRotation" }
+                let id = c.invoke(.Device { device: "leaf" }, name, "{}", options)?
+                loop {
+                    let .Some(event) = c.poll()? else {
+                        std.time.sleep(std.time.millis(5))
+                        continue
+                    }
+                    let .MethodResult { id: received, status, payload } = event else { fail .NativeFailure }
+                    assert received == id && status == 200 && payload == "null"
+                    break
+                }
+            }
+            c.respond(request, 200, "{}")?
+            break
+        }
+    }
+    // Flush the last QoS 0 response before the harness asks us to stop.
+    loop {
+        if c.poll()? is .Some(.Method { request }) {
+            assert request.name == "finish"
+            return
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+}

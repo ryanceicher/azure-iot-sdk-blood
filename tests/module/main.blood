@@ -138,27 +138,16 @@ priv fn no_retry(mut c: azure_iot.ModuleClient) -> bool
     false
 }
 
-priv fn send_timeout(mut c: azure_iot.ModuleClient, recover: bool) -> bool
+priv fn send_timeout(mut c: azure_iot.ModuleClient) -> bool
     needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
     let sent = c.send(azure_iot.Message { body: [0, 42, 255] })?
     let timer = std.time.Timer.start()
-    let expired = false
-    let disconnected = false
     while timer.elapsed_ms() < 140000 {
         if c.poll()? is .Some(event) {
             match event {
                 .Connected => {},
                 .Delivery { id, outcome } => {
-                    if id != sent || outcome != .TimedOut || c.pending() != 0 { return false }
-                    if !recover { return true }
-                    expired = true
-                },
-                .Disconnected { reason } => {
-                    disconnected = expired && reason == .CommunicationError
-                },
-                .Method { request } if disconnected && request.name == "ping" => {
-                    c.respond(request, 200)?
-                    return true
+                    return id == sent && outcome == .TimedOut && c.pending() == 0
                 },
                 _ => return false,
             }
@@ -303,13 +292,19 @@ priv fn twins(mut c: azure_iot.ModuleClient) -> bool
 
 priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if mode == "input-boundaries" { return input_limits()? }
     if mode == "offline" { return offline()? }
+    if mode == "rotate-mqtt" { return rotated_mqtt()? }
+    if mode == "renewal" || mode == "renew-control" { return renewal(mode == "renewal")? }
     if mode == "methods" { return methods()? }
+    if mode.starts_with("twin-") { return twin_recovery(mode)? }
+    let recovery = mode == "method-timeout" || mode == "timeout-resumed" ||
+                   mode == "timeout-interrupted"
     let opts = azure_iot.Options {
         receive_inputs: mode != "twins" && mode != "timeout" &&
-                        mode != "method-timeout" && mode != "on-demand",
-        receive_methods: mode == "method-timeout",
-        watch_twin: mode == "twins",
+                        mode != "on-demand",
+        receive_methods: recovery,
+        watch_twin: mode == "twins" || recovery || mode == "subscription-reconnect",
         max_pending: if mode == "stall" || mode == "lost" || mode == "overflow" { 1 } else { 4 },
         max_incoming_bytes: if mode == "overflow" { 128 } else { 1048576 },
         retry: if mode == "no-retry" { .None } else { .ExponentialWithJitter },
@@ -320,7 +315,9 @@ priv fn run(mode: str) -> bool
     let ok = match mode {
         "lost" | "stall" => stalled(mut client, mode)?,
         "overflow" => overload(mut client)?,
-        "timeout" | "method-timeout" => send_timeout(mut client, mode == "method-timeout")?,
+        "timeout" => send_timeout(mut client)?,
+        "method-timeout" | "timeout-resumed" | "timeout-interrupted" | "subscription-reconnect" =>
+            subscription_recovery(mut client, mode)?,
         "no-retry" => no_retry(mut client)?,
         "on-demand" => on_demand(mut client)?,
         "twins" => twins(mut client)?,
@@ -347,10 +344,37 @@ priv fn run(mode: str) -> bool
 pub fn main() -> u8 {
     provide { std.sys.Host, azure_iot.Edge } {
         let args = std.os.args()
+        if args.len() == 1 && args[0] == "routing" {
+            let ok = routing() catch {
+                error => {
+                    std.sys.Stdio.eprintln("Routing failed: $error")
+                    return 1
+                },
+            }
+            return if ok { 0 } else { 2 }
+        }
+        if args.len() == 1 && args[0] == "acceptance" {
+            let ok = acceptance() catch {
+                error => {
+                    std.sys.Stdio.eprintln("Acceptance failed: $error")
+                    return 1
+                },
+            }
+            return if ok { 0 } else { 2 }
+        }
         if args.len() == 2 {
             let parsed: Option<u64> = try std.num.parse_u64(args[1])
             let .Some(port) = parsed else { return 64 }
             if port == 0 || port > 65535 { return 64 }
+            if args[0].starts_with("delay-") {
+                let measured = measure_workload(args[0], port.to_u32()) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("$e")
+                        return 1
+                    },
+                }
+                return if measured { 0 } else { 2 }
+            }
             let ok = exercise_calls(args[0], port.to_u32()) catch {
                 e => {
                     std.sys.Stdio.eprintln("$e")

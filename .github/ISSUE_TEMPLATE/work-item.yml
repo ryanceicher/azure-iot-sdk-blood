@@ -3,7 +3,7 @@ description: Define a focused, verifiable repository change.
 body:
   - type: markdown
     attributes:
-      value: Describe one problem. Keep credentials and private data out of public issues.
+      value: Describe one problem. Use [private reporting](https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new) for vulnerabilities. Keep credentials and private data out of public issues.
   - type: input
     id: job
     attributes:

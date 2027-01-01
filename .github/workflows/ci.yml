@@ -52,7 +52,8 @@ jobs:
   blood:
     name: Blood Linux AMD64
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Four real PUBACK timeout cases plus a 61 s retransmit and native setup.
+    timeout-minutes: 15
     env:
       BLOOD_CC: /usr/lib/llvm-18/bin/clang
     steps:
@@ -62,9 +63,12 @@ jobs:
       - name: Install the compiler and native development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 build-essential \
+          sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev lld-18 build-essential \
             cmake openssl libssl-dev libcurl4-openssl-dev uuid-dev
       - name: Prepare pinned dependencies
         run: make setup-blood setup-native
       - name: Check the compiler, SDK and standalone consumer with local peers
         run: make blood-check sdk-check
+      - name: Repeat mixed traffic under ASan, UBSan and leak detection
+        timeout-minutes: 3
+        run: python3 -E -s -B -W error tools/check_lifetime.py

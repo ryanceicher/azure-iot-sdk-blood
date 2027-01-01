@@ -1,0 +1,101 @@
+namespace exercise
+
+// The harness also has a wall deadline. Fail on an unexpected extra event,
+// including a duplicate completion for an ID the ledger already released.
+priv fn twin_next(mut c: azure_iot.ModuleClient) -> azure_iot.Event
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    loop {
+        if c.poll()? is .Some(event) { return move event }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
+priv fn check_update(event: azure_iot.Event, request: Option<azure_iot.OperationId>,
+                     version: u64, sequence: azure_iot.Sequence, prior: Option<u64>) {
+    let .Twin { id, update } = event else {
+        assert false
+        return
+    }
+    assert request == id && update.version == version && update.sequence == sequence
+    assert update.previous_version == prior
+    if sequence == .Snapshot || sequence == .Stale {
+        assert update.kind == .Full
+    } else { assert update.kind == .Patch }
+}
+
+priv fn verify_recovered(mut c: azure_iot.ModuleClient, next: u64, prior: u64)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    assert c.pending() == 0 && c.pending_bytes() == 0
+    let read = c.get_twin()?
+    assert read.number() == next && c.pending() == 1 && c.pending_bytes() == 131072
+    check_update(twin_next(mut c)?, .Some(read), 11, .Snapshot, .Some(prior))
+    assert c.pending() == 0 && c.pending_bytes() == 0
+    check_update(twin_next(mut c)?, .None, 12, .Next, .Some(11))
+    let report = c.report(r#"{"ok":true}"#)?
+    assert report.number() == next + 1 && c.pending() == 1 && c.pending_bytes() == 11
+    let .Reported { id, status } = twin_next(mut c)? else { fail .NativeFailure }
+    assert id == report && status == 204 && c.pending() == 0 && c.pending_bytes() == 0
+}
+
+priv fn twin_deadlines(mut c: azure_iot.ModuleClient)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let clock = std.time.Timer.start()
+    let read = c.get_twin()?
+    let report = c.report("{}")?
+    assert read.number() == 1 && report.number() == 2
+    assert c.pending() == 2 && c.pending_bytes() == 131074
+    assert (try c.report("{}")) == .Err(.Backpressure)
+    let .TwinFailed { id } = twin_next(mut c)? else { fail .NativeFailure }
+    assert id == .Some(read) && clock.elapsed_ms() >= 59000 && clock.elapsed_ms() < 80000
+    assert c.pending() == 1 && c.pending_bytes() == 2
+    let .Reported { id: received, status } = twin_next(mut c)? else { fail .NativeFailure }
+    assert received == report && status == 408 && clock.elapsed_ms() >= 299000
+    verify_recovered(mut c, 3, 10)?
+}
+
+priv fn interrupted_twin(mut c: azure_iot.ModuleClient, mode: str)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let read = mode.contains("-get-")
+    let resumed = mode.ends_with("-resumed")
+    let original = if read { c.get_twin()? } else { c.report("{}")? }
+    let reserved: u64 = if read { 131072 } else { 2 }
+    assert original.number() == 1 && c.pending() == 1 && c.pending_bytes() == reserved
+    let .Disconnected { .. } = twin_next(mut c)? else { fail .NativeFailure }
+    assert c.pending() == 1 && c.pending_bytes() == reserved
+    if mode.ends_with("-close") { return }
+    let .Connected = twin_next(mut c)? else { fail .NativeFailure }
+    // A numerically consecutive patch cannot establish a post-drop baseline.
+    check_update(twin_next(mut c)?, .None, 11, .Gap, .Some(10))
+    check_update(twin_next(mut c)?, .None, 10, .Stale, .Some(11))
+    assert c.pending() == 1 && c.pending_bytes() == reserved
+    let terminal = twin_next(mut c)?
+    if read && resumed {
+        check_update(terminal, .Some(original), 9, .Stale, .Some(11))
+    } else if read {
+        let .TwinFailed { id } = terminal else { fail .NativeFailure }
+        assert id == .Some(original)
+    } else {
+        let .Reported { id, status } = terminal else { fail .NativeFailure }
+        assert id == original && status == (if resumed { 204 } else { 400 })
+    }
+    verify_recovered(mut c, 2, 11)?
+}
+
+priv fn twin_recovery(mode: str) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let options = azure_iot.Options { watch_twin: true, max_pending: 2, max_pending_bytes: 131074 }
+    let c = azure_iot.from_environment(options)?
+    errdefer azure_iot.close_quiet(move c)
+    let .Connected = twin_next(mut c)? else { fail .NativeFailure }
+    check_update(twin_next(mut c)?, .None, 10, .Snapshot, .None)
+    if mode == "twin-deadlines" { twin_deadlines(mut c)? }
+    else { interrupted_twin(mut c, mode)? }
+    let report = azure_iot.close(move c)
+    if !report.unread.is_empty() || report.error.is_some() { return false }
+    if !mode.ends_with("-close") { return report.unconfirmed.is_empty() }
+    if report.unconfirmed.len() != 1 { return false }
+    let entry = report.unconfirmed[0]
+    if entry.id.number() != 1 { return false }
+    if mode.contains("-get-") { return entry.operation == .GetTwin && entry.bytes == 131072 }
+    entry.operation == .Report && entry.bytes == 2
+}

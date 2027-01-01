@@ -39,7 +39,7 @@ def workspace(exe, env):
         public and "```text\n" + listing + "```" in guide,
         "review dist/azure_iot.sig and update docs/client.md",
     )
-    for name in ("filter", "exercise", "methods", "invoke"):
+    for name in ("filter", "exercise", "methods", "invoke", "worker"):
         blood("build", name + ".main", "--release", "--frozen", "-o", DIST / name)
     require(lock.read_bytes() == original, "workspace lockfile changed")
 
@@ -187,16 +187,29 @@ def main():
         if args.build_only:
             return
         downstream(exe, Path(temp), env)
+        subprocess.run(
+            [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_diagnostics.py"],
+            cwd=ROOT,
+            check=True,
+            timeout=75,
+        )
         results = verify(
             {
                 "filter": DIST / "consumer",
                 "exercise": DIST / "exercise",
                 "methods": DIST / "methods",
+                "worker": DIST / "worker",
             },
             SCENARIOS,
         )
         count = compatibility.validate(compatibility.DOCUMENT.read_text(), results)
         print(f"Validated {count} compatibility scenarios against this run")
+        subprocess.run(
+            [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_stalls.py"],
+            cwd=ROOT,
+            check=True,
+            timeout=105,
+        )
 
 
 if __name__ == "__main__":

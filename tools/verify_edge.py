@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import os
 import platform
+import select
 import signal
 import ssl
 import subprocess
@@ -26,7 +28,7 @@ from edge_peer import (
     require,
     take,
 )
-from method_peer import gateway
+from method_peer import boundary_string, gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = bytes(range(256))
@@ -97,7 +99,8 @@ def bad_tls(lab, app, wrong_name):
         except ssl.SSLError as exc:
             # The pinned client can close immediately instead of sending a TLS alert.
             require(
-                exc.reason
+                isinstance(exc, ssl.SSLZeroReturnError)
+                or getattr(exc, "reason", None)
                 in {
                     "UNEXPECTED_EOF_WHILE_READING",
                     "TLSV1_ALERT_UNKNOWN_CA",
@@ -182,28 +185,114 @@ def no_retry(lab, app):
         finish(child, timeout=10)
 
 
-def send_timeout(lab, app, recover=False):
-    mode = "method-timeout" if recover else "timeout"
-    with lab.run(app, mode) as child, lab.accept() as peer:
-        if recover:
-            method_session(peer)
-        else:
+def retransmission(peer, mid, body=b"\x00*\xff"):
+    peer.sock.settimeout(75)
+    resent = output(peer, body, {}, duplicate=True)
+    require(resent == mid, "retransmission changed packet ID")
+
+
+def send_timeout(lab, app):
+    with lab.run(app, "timeout") as child, lab.accept() as peer:
+        peer.connack()
+        retransmission(peer, output(peer, b"\x00*\xff", {}))
+        require(not peer.subscriptions, "send-only client subscribed")
+        finish(child, timeout=80)
+
+
+def interrupted_subscribe(lab, expected, second):
+    # Let the later send expire while the replacement SUBACK is outstanding.
+    # The next CONNACK retains a session without confirmed subscriptions.
+    with lab.accept(timeout=12) as partial:
+        partial.connack()
+        op, data = partial.packet()
+        require(op == 130, "missing replacement SUBSCRIBE")
+        partial.subscribe(data, acknowledge=False)
+        require(partial.subscriptions == expected, "incomplete replacement filters")
+        partial.sock.settimeout(15)
+        try:
+            while True:
+                item = partial.receive()
+                if item is not None:
+                    require(
+                        item == (TELEMETRY, b"later", second)
+                        and partial.stats["publications"][-1]["dup"],
+                        "unexpected work before the second timeout",
+                    )
+        except (EOFError, ConnectionResetError):
+            pass
+
+
+def subscription_recovery(lab, app, mode):
+    drop = mode == "subscription-reconnect"
+    resumed = mode == "timeout-resumed"
+    interrupted = mode == "timeout-interrupted"
+    expected = {INPUTS, TWIN_RES + "#", DESIRED + "#"}
+    if not drop:
+        expected.add(METHODS + "#")
+    with lab.run(app, mode) as child:
+        with lab.accept() as peer:
             peer.connack()
-        mid = output(peer, b"\x00*\xff", {})
-        peer.sock.settimeout(75)
-        resent = output(peer, b"\x00*\xff", {}, duplicate=True)
-        expected = {METHODS + "#"} if recover else set()
-        require(
-            resent == mid and peer.subscriptions == expected, "unexpected retry or subscription"
-        )
-        if recover:
-            # The transport tears itself down locally. The new broker session
-            # has no remembered subscriptions and must see another SUBSCRIBE.
-            with lab.accept(timeout=75) as fresh:
-                method_session(fresh, rearm=True)
+            twin_request(peer, GET, 200, b'{"desired":{"$version":1}}')
+            first = output(peer, b"\x00*\xff", {})
+            require(peer.subscriptions == expected, "incorrect original filters")
+            if drop:
+                peer.ack(first)
+                # Fence the ordinary drop after the ACK using an ordered input.
+                peer.input(b"drop", SOURCE, mid=6)
+                while not peer.acks:
+                    require(peer.receive() is None, "unexpected send before drop")
+                require(peer.acks == [6], "control input not acknowledged")
+            else:
+                if interrupted:
+                    peer.sock.settimeout(12)
+                    second = output(peer, b"later", {})
+                    require(second != first, "duplicate send identifier")
+                retransmission(peer, first)
+                if interrupted:
+                    retransmission(peer, second, b"later")
+                # Wait for the client's real timeout before closing this socket.
+                try:
+                    while True:
+                        require(peer.receive() is None, "unexpected send before timeout")
+                except (EOFError, ConnectionResetError):
+                    pass
+            require(peer.stats["subscription_filters"] == len(expected), "repeated initial filter")
+        if interrupted:
+            interrupted_subscribe(lab, expected, second)
+        with lab.accept(timeout=12) as fresh:
+            if resumed:
+                fresh.subscriptions.update(expected)
+            fresh.connack(resumed=resumed or interrupted)
+            sent = read = False
+            while not (sent and read):
+                topic, body, mid = fresh.publication()
+                if topic == TELEMETRY:
+                    require(not sent and body == b"recovered" and mid, "bad new telemetry")
+                    fresh.ack(mid)
+                    sent = True
+                else:
+                    path, rid = topic.split("?$rid=")
+                    require(
+                        path == GET and rid.isdecimal() and not body and not read, "bad twin read"
+                    )
+                    require(TWIN_RES + "#" in fresh.subscriptions, "missing twin replies")
+                    if mid:
+                        fresh.ack(mid)
+                    fresh.publish(TWIN_RES + "200/?$rid=" + rid, b'{"desired":{"$version":2}}')
+                    read = True
+            require(fresh.subscriptions == expected, "incorrect recovered filters")
+            fresh.input(BODY, SOURCE)
+            fresh.publish(DESIRED + "?$version=3", b'{"$version":3}')
+            if not drop:
                 call(fresh, "ping", "recovered")
                 reply(fresh, "recovered", 200, b"null")
-        finish(child, timeout=80)
+            fresh.ack(output(fresh, BODY, {}))
+            require(fresh.acks == [7], "missing or duplicate recovered input ACK")
+            require(
+                fresh.stats["subscription_filters"] == (0 if resumed else len(expected)),
+                "unnecessary subscription",
+            )
+            finish(child)
 
 
 def overflow(lab, app):
@@ -218,6 +307,98 @@ def overflow(lab, app):
             pass
         finish(child)
         require(not peer.acks, "acknowledged a refused input")
+
+
+def input_boundaries(lab, app):
+    with lab.run(app, "input-boundaries") as child:
+        for version in (1, 2):
+            with lab.accept() as peer:
+                peer.connack()
+                snapshot = json.dumps({"desired": {"$version": version}}).encode()
+                twin_request(peer, GET, 200, snapshot)
+                if version == 1:
+                    while DESIRED + "#" not in peer.subscriptions:
+                        require(peer.receive() is None, "unexpected twin request")
+                    for i in range(3):
+                        data = json.dumps({"$version": i + 2}).encode().ljust(131071 + i)
+                        peer.publish(DESIRED + "?$version=" + str(i + 2), data)
+                try:
+                    while True:
+                        require(peer.receive() is None, "unexpected publication on twin close")
+                except (EOFError, ConnectionResetError):
+                    pass
+        for row in range(3):
+            with lab.accept() as peer:
+                peer.ready()
+                for i in range(3):
+                    props = dict(SOURCE)
+                    if row == 1:
+                        # Seven NULs, three six-byte fields and one key/value pair.
+                        props["k"] = "%" * (16355 + i)
+                    if row == 2:
+                        props.update({f"k{j}": "v" for j in range(63 + i)})
+                    peer.input(b"*" * (262143 + i if row == 0 else 1), props, mid=i + 1)
+                    if i < 2:
+                        while len(peer.acks) <= i:
+                            require(peer.receive() is None, "unexpected input response")
+                try:
+                    while True:
+                        require(peer.receive() is None, "forwarded over-budget input")
+                except (EOFError, ConnectionResetError):
+                    pass
+                require(peer.acks == [1, 2], "wrong input admission or overflow settlement")
+        with lab.accept() as peer:
+            peer.ready()
+            peer.input(b"*", {**SOURCE, "empty": ""})
+            peer.ack(output(peer, b"*", {}))
+            require(peer.acks == [7], "reopen failed")
+            finish(child)
+
+
+def boundaries(lab, app):
+    with (
+        gateway(lab) as server,
+        lab.run(app, "boundaries", str(server.server_port)) as child,
+        lab.accept() as peer,
+    ):
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1}}')
+        for size in (262138, 262139):
+            peer.ack(output(peer, b"*" * size, {}))
+        for size in (16375, 16376):
+            topic, body, mid = peer.publication()
+            require(topic == TELEMETRY + "v=" + "%25" * size and not body, "wrong escaped topic")
+            peer.ack(mid)
+        for count in (63, 64):
+            peer.ack(output(peer, b"", {f"k{i}": "" for i in range(count)}))
+        for size in (127, 128):
+            peer.ack(output(peer, b"", {"$.on": "n" * size}))
+        peer.ack(output(peer, b"", {}))
+        for size in (131071, 131072):
+            twin_request(peer, REPORT, 204, b"", b'{"v":' + boundary_string(size - 6) + b"}")
+        twin_request(peer, REPORT, 204, b"", b"{}")
+        for version, size in enumerate((131071, 131072, 131073, 0), 2):
+            data = json.dumps({"desired": {"$version": version}}).encode()
+            twin_request(peer, GET, 200, data.ljust(size))
+        # The client publishes only after the last HTTPS result has drained.
+        for size in (245759, 245760):
+            peer.ack(output(peer, b"*" * size, {"v": "%" * 16376}))
+        peer.ack(output(peer, b"*", {}))
+        require(server.requests == 8, "wrong number of accepted method calls")
+        for size in (127, 128):
+            payload = boundary_string(131071 + size - 127)
+            call(peer, "r" * size, size, payload)
+            reply(peer, size, 200, payload)
+        for name, payload, status in [
+            ("r" * 129, b"null", 400),
+            ("bad", boundary_string(131073), 413),
+            ("bad", b"", 400),
+        ]:
+            call(peer, name, status, payload)
+            reply(peer, status, status)
+        call(peer, "recover", 7, b"null")
+        reply(peer, 7, 200, b"null")
+        finish(child)
 
 
 def multi(lab, app):
@@ -262,6 +443,81 @@ def twin_request(peer, prefix, status, payload, expected=b""):
     rid = topic.split("?$rid=", 1)[1]
     require(rid.isdecimal(), "invalid twin request identifier")
     peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, payload)
+
+
+def pending_twin(peer, expected):
+    topic, data, mid = peer.publication()
+    path, rid = topic.split("?$rid=")
+    require(
+        path in expected and data == expected[path] and rid.isdecimal(), "wrong pending request"
+    )
+    require(TWIN_RES + "#" in peer.subscriptions, "response filter missing")
+    if mid:
+        peer.ack(mid)
+    return path, rid
+
+
+def twin_reply(peer, rid, status, body):
+    peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, body)
+
+
+def recovered_twin(peer, old):
+    _, rid = pending_twin(peer, {GET: b""})
+    require(rid not in old, "reused twin request identifier")
+    # A late response for an already completed operation must neither release
+    # this reservation nor advance the desired version to 99.
+    for stale in old:
+        twin_reply(peer, stale, 200, b'{"desired":{"$version":99}}')
+    twin_reply(peer, rid, 200, b'{"desired":{"$version":11}}')
+    peer.publish(DESIRED + "?$version=12", b'{"$version":12}')
+    twin_request(peer, REPORT, 204, b"", b'{"ok":true}')
+
+
+def interrupted_twin(lab, app, mode):
+    read = "-get-" in mode
+    resumed = mode.endswith("-resumed")
+    with lab.run(app, mode) as child:
+        with lab.accept() as first:
+            first.connack()
+            twin_request(first, GET, 200, b'{"desired":{"$version":10}}')
+            _, old = pending_twin(first, {GET: b""} if read else {REPORT: b"{}"})
+        if mode.endswith("-close"):
+            finish(child)
+            return
+        with lab.accept(timeout=12) as peer:
+            if resumed:
+                peer.subscriptions.update(first.subscriptions)
+            peer.connack(resumed=resumed)
+            _, automatic = pending_twin(peer, {GET: b""})
+            require(old != automatic and DESIRED + "#" in peer.subscriptions, "bad reconnect")
+            peer.publish(DESIRED + "?$version=11", b'{"$version":11}')
+            twin_reply(peer, automatic, 200, b'{"desired":{"$version":10}}')
+            if read:
+                if resumed:
+                    twin_reply(peer, old, 200, b'{"desired":{"$version":9}}')
+                else:
+                    twin_reply(peer, old, 500, b"{}")
+            else:
+                twin_reply(peer, old, 204 if resumed else 400, b"")
+            recovered_twin(peer, [old, automatic])
+            finish(child)
+
+
+def twin_deadlines(lab, app):
+    with lab.run(app, "twin-deadlines") as child, lab.accept() as peer:
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":10}}')
+        requests = {}
+        expected = {GET: b"", REPORT: b"{}"}
+        for _ in range(2):
+            path, rid = pending_twin(peer, expected)
+            require(path not in requests and rid not in requests.values(), "duplicate request")
+            requests[path] = rid
+        # Handle keepalives, but withhold both responses. The owner checks
+        # its ledger at each deadline before it submits any recovery work.
+        peer.sock.settimeout(325)
+        recovered_twin(peer, requests.values())
+        finish(child)
 
 
 def on_demand(lab, app):
@@ -312,6 +568,134 @@ def twins(lab, app):
         finish(child)
 
 
+def worker(lab, app, mode):
+    with lab.run(app) as child, lab.accept() as peer:
+
+        def expect(lines):
+            # Synchronize with the application before releasing the PUBACK.
+            # Input PUBACK alone does not prove the event reached the owner.
+            received = b""
+            while len(received) < len(lines):
+                require(select.select([child.stderr], [], [], 4)[0], "worker stalled")
+                chunk = os.read(child.stderr.fileno(), 4096)
+                require(chunk, "worker stopped early")
+                received += chunk
+            require(received == lines, "unexpected worker transition")
+
+        def patch(version, threshold):
+            body = json.dumps({"$version": version, "threshold": threshold}).encode()
+            peer.publish(DESIRED + "?$version=" + str(version), body)
+
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1,"threshold":10}}')
+        if mode == "fair":
+            topic, data, mid = peer.publication()
+            require(
+                topic.startswith(REPORT + "?$rid=") and data == b'{"threshold":10}', "bad report"
+            )
+            if mid:
+                peer.ack(mid)
+            peer.input(b"A", SOURCE)
+            patch(2, 20)
+            expect(b"Applied 10\nDeferred input\nApplied 20\n")
+            peer.publish(TWIN_RES + "204/?$rid=" + topic.split("?$rid=")[1], b"")
+            mid = output(peer, b"A", {"$.on": "output1"})
+            peer.input(b"B", SOURCE, mid=8)
+            patch(3, 30)
+            expect(b"Report 1 confirmed\nDeferred input\nApplied 30\n")
+            peer.ack(mid)
+            twin_request(peer, REPORT, 204, b"", b'{"threshold":30}')
+            peer.ack(output(peer, b"B", {"$.on": "output1"}))
+            peer.input(b"stop", SOURCE, name="stop", mid=9)
+            finish(
+                child,
+                expected=b"Send 2 acknowledged\nReport 3 confirmed\n"
+                b"Send 4 acknowledged\nDraining\nDrained\n",
+            )
+            return
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":10}')
+        require({DESIRED + "#", INPUTS} <= peer.subscriptions, "missing worker subscriptions")
+        if mode in ("unread", "unconfirmed"):
+            peer.input(b"A", SOURCE)
+            mid = output(peer, b"A", {"$.on": "output1"})
+            with peer.together():
+                peer.input(b"B", SOURCE, mid=8)
+                peer.input(b"stop", SOURCE, name="stop", mid=9)
+                peer.publish(DESIRED + "?$version=2", b"{}")
+                if mode == "unread":
+                    peer.ack(mid)
+            terminal = (
+                b"Send 2 acknowledged\nStopped early, unread 1\n"
+                if mode == "unread"
+                else b"Unconfirmed 2\nStopped early, unread 0\n"
+            )
+            out, err = child.communicate(timeout=5)
+            require(
+                child.returncode == 2
+                and not out
+                and err
+                == b"Applied 10\nReport 1 confirmed\nDeferred input\nDropped deferred input\n"
+                b"Draining\nUnsolicited twin failed\n"
+                + terminal,
+                "report every operation ID and outcome from poll and close, including unread results",
+            )
+            return
+        patch(2, 20)
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":20}')
+        patch(2, 1)
+        patch(3, 256)
+        peer.input(bytes([15]), SOURCE, mid=7)  # Below the last valid threshold.
+        peer.input(bytes([30]), SOURCE, mid=8)
+        props = {"$.on": "output1"}
+        mid = output(peer, bytes([30]), props)
+        peer.input(bytes([31]), SOURCE, mid=9)
+        expect(
+            b"Applied 10\nReport 1 confirmed\nApplied 20\nReport 2 confirmed\n"
+            b"Ignored stale update\nNo valid threshold\nDeferred input\n"
+        )
+        peer.ack(mid)
+        peer.ack(output(peer, bytes([31]), props))
+        patch(5, 1)
+        if mode == "stale-read":
+            twin_request(peer, GET, 200, b'{"desired":{"$version":4,"threshold":1}}')
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 stale\nStopped early, unread 0\n",
+            )
+            return
+        if mode == "read-error":
+            twin_request(peer, GET, 500, b"{}")
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 failed\nStopped early, unread 0\n",
+            )
+            return
+        twin_request(peer, GET, 200, b'{"desired":{"$version":5,"threshold":40}}')
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":40}')
+        peer.input(bytes([32]), SOURCE, mid=10)
+        peer.input(bytes([50]), SOURCE, mid=11)
+        mid = output(peer, bytes([50]), props)
+        started = time.monotonic()
+        peer.input(b"stop", SOURCE, name="stop", mid=12)
+        expect(
+            b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+            b"Read 5 completed\nApplied 40\nReport 6 confirmed\nDraining\n"
+        )
+        while len(peer.acks) < 6:
+            require(peer.receive() is None, "submitted after stop")
+        require(peer.acks == list(range(7, 13)), "wrong worker input acknowledgments")
+        if mode == "force":
+            finish(child, 2, b"Unconfirmed 7\nStopped early, unread 0\n", timeout=4)
+            require(time.monotonic() - started >= 0.95, "worker skipped the drain")
+        else:
+            peer.ack(mid)
+            finish(child, expected=b"Send 7 acknowledged\nDrained\n")
+
+
 METHODS = "$iothub/methods/POST/"
 
 
@@ -323,11 +707,8 @@ def method_unsubscribe(peer):
     return data[:2]
 
 
-def method_session(peer, rearm=False):
+def method_session(peer):
     peer.connack()
-    if rearm:
-        packet_id = method_unsubscribe(peer)
-        peer.sock.sendall(b"\xb0\x02" + packet_id)
     while METHODS + "#" not in peer.subscriptions:
         require(peer.receive() is None, "unexpected publication before method subscription")
     require(INPUTS not in peer.subscriptions, "method-only client subscribed to inputs")
@@ -562,8 +943,18 @@ SCENARIOS = {
     "invoke-bundle": (lambda lab, app: invoke_refused(lab, app, "bundle"), "exercise"),
     "invoke-close": (invoke_close, "exercise"),
     "invoke-paused": (invoke_paused, "exercise"),
+    "invoke-boundaries": (boundaries, "exercise"),
+    "input-boundaries": (input_boundaries, "exercise"),
     "method-opt-out": (method_opt_out, "exercise"),
-    "method-timeout": (lambda lab, app: send_timeout(lab, app, True), "exercise"),
+    **{
+        mode: (lambda lab, app, mode=mode: subscription_recovery(lab, app, mode), "exercise")
+        for mode in (
+            "method-timeout",
+            "subscription-reconnect",
+            "timeout-resumed",
+            "timeout-interrupted",
+        )
+    },
     "methods": (methods, "methods"),
     "method-limits": (method_limits, "exercise"),
     "method-reconnect": (method_reconnect, "exercise"),
@@ -578,21 +969,62 @@ SCENARIOS = {
     "no-retry": (no_retry, "exercise"),
     "lost-ack": (lambda lab, app: route(lab, app, lost=True), "exercise"),
     "overflow": (overflow, "exercise"),
+    **{
+        mode: (lambda lab, app, mode=mode: interrupted_twin(lab, app, mode), "exercise")
+        for mode in (
+            "twin-get-fresh",
+            "twin-get-resumed",
+            "twin-get-close",
+            "twin-report-fresh",
+            "twin-report-resumed",
+            "twin-report-close",
+        )
+    },
     "multiple": (multi, "exercise"),
     "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
+    **{
+        "worker-" + mode: (lambda lab, app, mode=mode: worker(lab, app, mode), "worker")
+        for mode in ("drain", "force", "fair", "read-error", "unread", "unconfirmed", "stale-read")
+    },
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),
     "forward": (route, "filter"),
 }
 
 
+SLOW = {"twin-deadlines": (twin_deadlines, "exercise")}
+
+
 def deadline(signum, frame):
     raise RuntimeError("scenario exceeded its wall-clock deadline")
 
 
+def source_identity(root):
+    # Git searches parent directories by default. Only consult metadata at
+    # the SDK root, including the .git file used by linked worktrees.
+    if not (root / ".git").exists():
+        return {"source": "export", "head": None, "dirty": None}
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args):
+        return subprocess.check_output(["git", "--git-dir=.git", *args], cwd=root, env=env)
+
+    top = os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))
+    require(root.samefile(top), "Git worktree does not match the SDK root")
+    return {
+        "source": "git",
+        "head": git("rev-parse", "--verify", "HEAD^{commit}").decode().strip(),
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=normal")),
+    }
+
+
 def verify(binaries, scenarios):
-    directory = ROOT / "dist/verification"
+    return verify_cases(binaries, scenarios, directory=ROOT / "dist/verification")
+
+
+def verify_cases(binaries, scenarios, *, directory):
     directory.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC)
     path = directory / (started.strftime("%Y%m%dT%H%M%S.%fZ") + ".json")
@@ -600,8 +1032,7 @@ def verify(binaries, scenarios):
     results = {}
     record = {
         "started": started.isoformat(),
-        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-        "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)),
+        **source_identity(ROOT),
         "blood_pin": tool.pin(),
         "azure_c_pin": native.REVISION,
         "edge_reference": "1.6.8",
@@ -619,9 +1050,16 @@ def verify(binaries, scenarios):
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         for name in scenarios:
-            test, program = SCENARIOS[name]
+            test, program = (SCENARIOS | SLOW)[name]
             app = binaries[program]
-            timeout = {"restart": 100, "timeout": 155, "method-timeout": 155}.get(name, 30)
+            timeout = {
+                "restart": 100,
+                "twin-deadlines": 340,
+                "timeout": 155,
+                "method-timeout": 155,
+                "timeout-resumed": 155,
+                "timeout-interrupted": 165,
+            }.get(name, 30)
             result = results[name] = {
                 "evidence": "simulated",
                 "status": "failed",
@@ -634,6 +1072,12 @@ def verify(binaries, scenarios):
                 with laboratory() as lab:
                     try:
                         test(lab, app)
+                    except Exception as error:
+                        # Peer parsers and child timeouts can include the input or
+                        # command line. Retain only a fixed case and error type.
+                        raise RuntimeError(
+                            f"Local case {name} failed ({type(error).__name__})"
+                        ) from None
                     finally:
                         result.update(
                             trust_requests=lab.workload.trust_requests,
@@ -660,12 +1104,18 @@ def verify(binaries, scenarios):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
     parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
-    parser.add_argument("--case", action="append", choices=SCENARIOS)
+    parser.add_argument("--case", action="append", choices=SCENARIOS | SLOW)
     args = parser.parse_args()
     verify(
-        {"filter": args.filter, "exercise": args.exercise, "methods": args.methods},
+        {
+            "filter": args.filter,
+            "exercise": args.exercise,
+            "methods": args.methods,
+            "worker": args.worker,
+        },
         dict.fromkeys(args.case) if args.case else SCENARIOS,
     )

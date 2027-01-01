@@ -1,6 +1,8 @@
 # Contributing
 
-Start with one [issue](https://github.com/ryanceicher/azure-iot-sdk-blood/issues/new/choose).
+Check [help and reporting routes](SECURITY.md#get-help) and the
+[supported versions](SECURITY.md#supported-versions). For a change, start
+with one [issue](https://github.com/ryanceicher/azure-iot-sdk-blood/issues/new/choose).
 Explain the problem, boundaries and observable result. For a suspected vulnerability
 use [private reporting](SECURITY.md#report-privately). Follow our
 [code of conduct](CODE_OF_CONDUCT.md).
@@ -9,9 +11,12 @@ use [private reporting](SECURITY.md#report-privately). Follow our
 
 Use Linux AMD64, Git 2.42 or newer, GNU Make and CPython 3.11–3.14 with venv
 and pip. Install Clang with matching LLD, a C and C++ build toolchain, GNU
-binutils, CMake, OpenSSL, libcurl and UUID development headers. Use libcurl
-7.77 or newer with OpenSSL, Unix sockets and asynchronous DNS. On Ubuntu 24.04
-the native packages are `clang-18 lld-18 build-essential cmake openssl libssl-dev libcurl4-openssl-dev uuid-dev`.
+binutils, CMake, OpenSSL, libcurl and UUID development headers. The offline
+release tests require OpenSSH with `ssh-keygen -Y` signing and verification.
+Use libcurl 7.77 or newer with OpenSSL, Unix sockets and asynchronous DNS.
+On Ubuntu 24.04 the native build and offline checks use
+`clang-18 lld-18 build-essential binutils cmake openssl openssh-client libssl-dev libcurl4-openssl-dev uuid-dev`.
+Install `libclang-rt-18-dev` as well for the [sanitizer checks](docs/lifetime.md).
 Work from an up-to-date remote default branch. Choose a short topic
 name and a new directory for each change.
 

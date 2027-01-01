@@ -1,9 +1,11 @@
 # Building a Blood module
 
-The first client targets Linux AMD64, Blood 0.0.30 and the IoT Edge 1.6
-module environment. It supports one active client in a process and MQTT
-over TLS on TCP port 8883, plus HTTPS for direct method invocation. Read [the limits](compatibility.md) before using
-the API for work that depends on durability or downstream delivery.
+The [v0.1.0 development API](compatibility.md#v010-support-contract) targets
+Linux AMD64, Blood 0.0.30 and the IoT Edge 1.6 module environment.
+It supports one active client in a process and MQTT
+over TLS on TCP port 8883, plus HTTPS for direct method invocation. See the
+[upgrade policy](compatibility.md#upgrade-policy) before changing a pin and
+[delivery limits](compatibility.md#meaning-of-delivery) before relying on a PUBACK.
 
 ## Run the example locally
 
@@ -24,7 +26,7 @@ metadata, application properties and the output name, then acknowledges the
 publication. A successful module exits only after its delivery event.
 
 Use `make sdk-check` to run the complete suite including a fresh Git
-consumer. Allow about six minutes for the reconnect and timeout scenarios.
+consumer. Allow about ten minutes for the reconnect and timeout scenarios.
 The harness removes its temporary socket, certificate and child processes.
 It keeps a redacted JSON file per run under `dist/verification/`. Check the
 printed file's revision, dirty flag, binary hashes, timeouts, elapsed times,
@@ -32,7 +34,16 @@ workload counts, negotiated TLS versions, packet IDs, DUP flags and outcome.
 A selected subset is evidence for those cases alone. The test peer never
 routes messages. See the [verification procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md).
 
+The short workload stall checks print a separate JSON record to stdout.
+To include the two real silent-peer timeouts, run
+`python3 -E -s -B tools/check_stalls.py --timeouts` after building.
+Save that output separately from the protocol record.
+
 ## Use as a Git dependency
+
+For a public commit, follow the [first-run guide](quickstart.md) and
+[install the package and matching adapter](install.md) into a user-owned prefix. The following local workflow is for testing an
+unpublished checkout.
 
 Run `make setup-blood setup-native doctor` in a trusted checkout at the exact
 commit to consume. This prepares the native archive. Use a fresh directory
@@ -105,7 +116,9 @@ workload requests. The adapter never sleeps to enforce this interval.
 The example waits 5 ms after an idle step and
 checks a 15 s caller deadline between steps. Workload calls may block inside
 construction or a poll for about a minute each. A failed sign can be retried
-without a connection event. See [timing](architecture.md#timing-and-recovery).
+without a connection event. See [timing](architecture.md#timing-and-recovery)
+and [workload stalls and process supervision](architecture.md#workload-stalls-and-process-supervision)
+for measured delays and recovery when the owner cannot run.
 
 On `Connected` the MQTT handshake succeeded. Subscription readiness is
 separate. On `Disconnected { reason }` the transport may reconnect as polling
@@ -116,6 +129,48 @@ policy. `retry_seconds`
 defaults to zero for no overall retry limit and accepts up to 4294967295.
 `connect_seconds` bounds the backend CONNACK wait, defaults to 30 and
 accepts 1–65535. Neither is an end-to-end send timeout.
+
+## Tested size boundaries
+
+After `make sdk-build`, run
+`python3 -E -s -B tools/verify_edge.py --case invoke-boundaries --case input-boundaries`.
+The [consumer](../tests/module/boundaries.blood) and local peers test
+one below, at and one above each boundary in bytes or items. Outbound
+validation failures leave the next ID and both budgets unchanged. Once
+an operation is accepted, its result releases its slot and byte reservation.
+
+| Local limit | Maximum | First value above the maximum |
+| --- | ---: | --- |
+| Telemetry body plus framed metadata | 262144 | `TooLarge`. On the default output an otherwise empty frame costs five bytes. |
+| Framed send metadata | 16384 | `TooLarge`. With only property `v`, its value can use 16376 bytes. |
+| Application properties | 64 | `TooLarge` on send. Empty values still cost a terminator. |
+| Named output | 128 | `InvalidOutput`. An empty name also fails. Use `send` for the default. |
+| Input body, metadata, property count | 262144, 16384, 64 | Any excess latched `Overflow`, withheld PUBACK and required reopening. |
+| Reported patch or GET result | 131072 | `TooLarge` for a patch. An oversized reply completed the GET with `TwinFailed`. |
+| Watched desired patch | 131072 | `Overflow` requires closing and reopening for a new snapshot. |
+| Method name for invocation or receipt | 100, 128 | `InvalidMethodName` on invocation. The receiver answered 400. |
+| Method JSON, either direction | 131072 | `TooLarge` for an argument or reply. The receiver answered 413 for an oversized argument. An oversized result produced `MethodFailed` with `InvalidResponse`. |
+| Complete HTTPS response body | 132096 | `InvalidResponse` even for a small result with too much surrounding whitespace. |
+
+JSON limits count the original UTF-8, including quotes and escape sequences.
+A 245760-byte body with all 16384 framed metadata bytes fits exactly.
+One more body byte fails locally. The synthetic gateway also rejects a
+locally accepted 131072-byte method argument with HTTP 413. This returns
+`MethodFailed` with `Gateway { status: 413 }`, frees its reservation and
+allows another call. The invocation reservation includes the target path, serialized request and
+132096 bytes for the response. The inbound reply tests correct invalid or
+oversized replies before using the same token. The input tests see PUBACK
+for the two accepted values, then recover by reopening a client.
+
+These are SDK and synthetic peer observations. For example, the 16376
+percent signs in a single accepted property value occupied 49128 bytes
+in its encoded MQTT topic. Neither the local frame nor a loopback PUBACK
+predicts a particular Edge Hub route or upstream admission.
+[IoT Hub quotas](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-quotas-throttling)
+separately list 256 KB for device-to-cloud messages, 128 KB per direct
+method request and response, and 32 KB each for desired and reported
+properties, with a 4 KB individual property limit on twins. A locally
+accepted patch can exceed the resulting service-side twin budget.
 
 ## Messages and capacity
 
@@ -161,9 +216,11 @@ Inputs allow a 256 KiB body plus 16 KiB metadata including name and source.
 An uncopyable input or exhausted receive budget latches `Overflow`. The
 adapter withholds the input PUBACK and refuses later inputs on that
 connection. Drain already copied results and close. Further valid submissions
-fail with `ReopenRequired` even when the pending budget is full. Redelivery
-is unverified. The separate reserved operation
-slots allow terminal results to survive pressure on incoming events.
+fail with `ReopenRequired` even when the pending budget is full. In the
+[isolated routing test](routing.md), Edge Hub 1.6.8 redelivered a refused
+input after the filter reopened with more capacity. Applications cannot
+rely on redelivery or its timing. Separate reserved operation slots allow
+terminal results to survive pressure on incoming events.
 
 ## Receive direct methods
 
@@ -215,6 +272,9 @@ After `make sdk-build`, run
 to exercise the example and its failure cases using only local fixtures.
 
 ## Invoke a direct method
+
+Use synthetic arguments only. The example prints status and suppresses non-null
+reply data. See [diagnostics and operator responsibilities](trust.md).
 
 Use the [caller example](../examples/invoke/main.blood) inside an Edge module.
 The same client can receive and invoke methods. Calling requires no input or
@@ -310,7 +370,28 @@ merge JSON or persist versions. `client.report(patch)` accepts a JSON object
 up to 128 KiB. Check `Event.Reported { id, status }` for the correlated
 backend status. Treat a 2xx result as success and inspect all others.
 
+### Interrupted twin operations
+
+A disconnect invalidates the version baseline. It does not by itself
+release a pending GET or report. Keep polling and match the original ID,
+including across a fresh or resumed session. A delayed response may
+complete that request. Ignore a stale snapshot even when its ID matches.
+A newer patch received before a valid baseline is a gap, even if its
+version is consecutive. Repeated or older patches are stale. Request a fresh snapshot before applying more patches.
+
+With the pinned MQTT backend and regular polling, the
+[GET and report deadlines](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L1233-L1267)
+are 60 and 300 seconds. The observed outcomes are `TwinFailed` for the
+read and `Reported` with status 408 for the report. A 408 alone cannot
+identify its source or prove the earlier patch was never applied. Check
+current state before retrying. The timers run inside the backend. A stalled poll or work queued before transmission can
+delay completion. Closing first can leave either ID in `unconfirmed`.
+See the [fault and timeout replay](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md#interrupted-twins).
+
 ## Shutdown
+
+The [long-running worker](../examples/worker/README.md) applies a threshold,
+reports changes, handles a full send queue and drains on a control input.
 
 Stop submitting work and poll until `pending() == 0` or the application's
 deadline expires. Call `azure_iot.close(move client)` exactly once. It returns
