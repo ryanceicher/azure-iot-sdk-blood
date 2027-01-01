@@ -158,8 +158,25 @@ The [workload adapter](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767
 performs synchronous requests with a 60-second time check. The local signer
 checks the requested key, algorithm, module scope and expiry, then returns a
 synthetic digest. It demonstrates the call path and use of the response.
-Live authorization, long-running SAS renewal and trust rotation remain
-unverified. Close and reopen to retrieve a new trust bundle.
+Live authorization and device certificate rollout remain unverified.
+[The rotation rehearsal](../tools/check_rotation.py) uses disposable trust
+anchors and a synthetic signer. MQTT reads trust on open. After a trust
+change, drain what can be confirmed, close and reopen to retrieve a new
+bundle. Reconnecting the existing handle does not reload it. The fixture
+checks the original endpoint, rejects the replacement with the old bundle
+and confirms an input and output after reopening. HTTPS requests fetch
+trust independently per call. The same client rejects an untrusted endpoint
+before sending HTTP and succeeds after the workload supplies the new bundle.
+
+The pinned [authorization default](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_authorization.c#L26-L36)
+is 3,600 seconds. The [MQTT work loop](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2899-L2936)
+disconnects after 80 percent of that interval, about 48 minutes with
+regular polling. An expired-token event can precede successful automatic
+recovery. Keep polling and handle failures and pending IDs. A workload
+outage can delay recovery beyond the nominal interval. The release test
+requires this event, a new signed expiry and working subscriptions after
+one rejected signing request. See the
+[real-duration procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md#authentication-rehearsal).
 
 The C SDK marks a [connection attempt](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2731-L2787)
 only after signing succeeds. A failed signer can therefore receive a request

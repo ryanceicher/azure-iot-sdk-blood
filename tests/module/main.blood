@@ -293,6 +293,8 @@ priv fn twins(mut c: azure_iot.ModuleClient) -> bool
 priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
     if mode == "offline" { return offline()? }
+    if mode == "rotate-mqtt" { return rotated_mqtt()? }
+    if mode == "renewal" || mode == "renew-control" { return renewal(mode == "renewal")? }
     if mode == "methods" { return methods()? }
     let recovery = mode == "method-timeout" || mode == "timeout-resumed" ||
                    mode == "timeout-interrupted"

@@ -17,7 +17,12 @@ class Gateway(http.server.ThreadingHTTPServer):
         conn, addr = super().get_request()
         self.attempts += 1
         conn.settimeout(4)
-        return self.context.wrap_socket(conn, server_side=True), addr
+        # Capture the expected failure on this connection. The next request
+        # can use a new trust bundle while the old handler is still exiting.
+        reject = self.bad_tls
+        sock = self.context.wrap_socket(conn, server_side=True)
+        sock.expect_rejection = reject
+        return sock, addr
 
     def handle_error(self, request, client_address):
         self.failed = True
@@ -29,7 +34,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             super().handle()
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             # Some TLS stacks reject the certificate after the server handshake.
-            if not self.server.bad_tls:
+            if not self.connection.expect_rejection:
                 raise
 
     def log_message(self, *args):
@@ -72,6 +77,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             require(server.release.wait(6), "did not close an in-flight call")
         elif name == "slow":
             server.release.wait(4)
+        elif name in ("beforeRotation", "afterRotation"):
+            require(request["payload"] == {}, "wrong rotation probe")
+            self.reply(200, b'{"status":200,"payload":null}')
         elif name == "invalid":
             self.reply(200, b'{"status":200}')
         elif name == "oversize":
