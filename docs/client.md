@@ -24,7 +24,7 @@ metadata, application properties and the output name, then acknowledges the
 publication. A successful module exits only after its delivery event.
 
 Use `make sdk-check` to run the complete suite including a fresh Git
-consumer. Allow about four minutes for the reconnect and timeout scenarios.
+consumer. Allow about six minutes for the reconnect and timeout scenarios.
 The harness removes its temporary socket, certificate and child processes.
 It keeps a redacted JSON file per run under `dist/verification/`. Check the
 printed file's revision, dirty flag, binary hashes, timeouts, elapsed times,
@@ -185,7 +185,8 @@ A handler can save the request and continue polling. The adapter keeps the
 correlation token private, so concurrent requests can complete in any order.
 Call `std.json.decode<T>` to read a typed argument and `std.json.encode` to
 build a result. Pass one JSON value up to 128 KiB, including quotes for a
-string. The default response body is `null`. A nonnegative `i32` is an
+string. Both request and response validation accept up to 128 nested JSON
+containers. The default response body is `null`. A nonnegative `i32` is an
 application status, independent of the HTTP result seen by a service caller.
 
 - Bad response status, malformed JSON and oversized payloads return
@@ -210,7 +211,7 @@ application status, independent of the HTTP result seen by a service caller.
   Blood event.
 
 After `make sdk-build`, run
-`python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect --case method-opt-out`
+`python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect --case method-opt-out --case method-timeout`
 to exercise the example and its failure cases using only local fixtures.
 
 ## Twins

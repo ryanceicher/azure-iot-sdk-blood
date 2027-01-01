@@ -181,13 +181,27 @@ def no_retry(lab, app):
         finish(child, timeout=10)
 
 
-def send_timeout(lab, app):
-    with lab.run(app, "timeout") as child, lab.accept() as peer:
-        peer.connack()
+def send_timeout(lab, app, recover=False):
+    mode = "method-timeout" if recover else "timeout"
+    with lab.run(app, mode) as child, lab.accept() as peer:
+        if recover:
+            method_session(peer)
+        else:
+            peer.connack()
         mid = output(peer, b"\x00*\xff", {})
         peer.sock.settimeout(75)
         resent = output(peer, b"\x00*\xff", {}, duplicate=True)
-        require(resent == mid and not peer.subscriptions, "unexpected retry or subscription")
+        expected = {METHODS + "#"} if recover else set()
+        require(
+            resent == mid and peer.subscriptions == expected, "unexpected retry or subscription"
+        )
+        if recover:
+            # The transport tears itself down locally. The new broker session
+            # has no remembered subscriptions and must see another SUBSCRIBE.
+            with lab.accept(timeout=75) as fresh:
+                method_session(fresh, rearm=True)
+                call(fresh, "ping", "recovered")
+                reply(fresh, "recovered", 200, b"null")
         finish(child, timeout=80)
 
 
@@ -300,8 +314,19 @@ def twins(lab, app):
 METHODS = "$iothub/methods/POST/"
 
 
-def method_session(peer):
+def method_unsubscribe(peer):
+    op, data = peer.packet()
+    require(op == 162 and len(data) > 2, "missing method UNSUBSCRIBE")
+    topic, rest = take(data[2:])
+    require(topic.decode() == METHODS + "#" and not rest, "wrong unsubscribe")
+    return data[:2]
+
+
+def method_session(peer, rearm=False):
     peer.connack()
+    if rearm:
+        packet_id = method_unsubscribe(peer)
+        peer.sock.sendall(b"\xb0\x02" + packet_id)
     while METHODS + "#" not in peer.subscriptions:
         require(peer.receive() is None, "unexpected publication before method subscription")
     require(INPUTS not in peer.subscriptions, "method-only client subscribed to inputs")
@@ -404,10 +429,7 @@ def method_opt_out(lab, app):
         method_session(peer)
         call(peer, "quit", "last")
         reply(peer, "last", 503)
-        op, data = peer.packet()
-        require(op == 162 and len(data) > 2, "missing method UNSUBSCRIBE")
-        topic, rest = take(data[2:])
-        require(topic.decode() == METHODS + "#" and not rest, "wrong unsubscribe")
+        method_unsubscribe(peer)
         finish(child)
     # Even a graceful close cannot guarantee broker receipt. Restore the old
     # subscription on a fresh client with only inputs enabled.
@@ -429,6 +451,7 @@ def method_opt_out(lab, app):
 
 SCENARIOS = {
     "method-opt-out": (method_opt_out, "exercise"),
+    "method-timeout": (lambda lab, app: send_timeout(lab, app, True), "exercise"),
     "methods": (methods, "methods"),
     "method-limits": (method_limits, "exercise"),
     "method-reconnect": (method_reconnect, "exercise"),
@@ -484,7 +507,7 @@ def verify(binaries, scenarios):
         for name in scenarios:
             test, program = SCENARIOS[name]
             app = binaries[program]
-            timeout = {"restart": 100, "timeout": 155}.get(name, 30)
+            timeout = {"restart": 100, "timeout": 155, "method-timeout": 155}.get(name, 30)
             result = results[name] = {
                 "evidence": "simulated",
                 "status": "failed",

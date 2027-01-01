@@ -57,7 +57,7 @@ struct Client {
     size_t method_count;
     size_t count, bytes;
     uint64_t next_connect_step_ns;
-    bool connected;
+    bool connected, rearm_methods;
     // Once we withhold a PUBACK, never ACK a later input on this session.
     bool overflow, notified, closing;
     // One reserved result slot per accepted operation, outside the RX budget.
@@ -271,6 +271,30 @@ int32_t biot_respond(Client *c, uint64_t token, int32_t status, const unsigned c
            IOTHUB_CLIENT_OK;
 }
 
+static void free_incoming(Client *c, Event *event) {
+    c->count--;
+    c->bytes -= event->info.size + event->info.meta;
+    free(event->data);
+    free(event);
+}
+
+// A whole batch can arrive in the same work step as a disconnect. Reclaim
+// those stale calls before the disconnect competes for an incoming slot.
+static void discard_queued_methods(Client *c) {
+    Event **link = &c->head;
+    c->tail = NULL;
+    while (*link) {
+        Event *event = *link;
+        if (event->info.kind == METHOD) {
+            *link = event->next;
+            free_incoming(c, event);
+        } else {
+            c->tail = event;
+            link = &event->next;
+        }
+    }
+}
+
 static void changed(IOTHUB_CLIENT_CONNECTION_STATUS state,
                     IOTHUB_CLIENT_CONNECTION_STATUS_REASON reason, void *context) {
     Client *c = context;
@@ -278,8 +302,10 @@ static void changed(IOTHUB_CLIENT_CONNECTION_STATUS state,
     if (connected != c->connected)
         c->next_connect_step_ns = 0;
     c->connected = connected;
-    if (!connected)
+    if (!connected) {
+        discard_queued_methods(c);
         end_methods(c, true);
+    }
     Event *event = incoming(c, connected ? CONNECTED : DISCONNECTED, 0, 0);
     if (event) {
         event->info.status = (int32_t)reason;
@@ -320,6 +346,8 @@ static void delivered(IOTHUB_CLIENT_CONFIRMATION_RESULT result, void *context) {
     Event *event = context;
     if (event->owner->closing)
         return;
+    if (result == IOTHUB_CLIENT_CONFIRMATION_MESSAGE_TIMEOUT && event->owner->options.method_seconds)
+        event->owner->rearm_methods = true;
     event->info.status = result == IOTHUB_CLIENT_CONFIRMATION_OK                ? 0
                          : result == IOTHUB_CLIENT_CONFIRMATION_MESSAGE_TIMEOUT ? 1
                                                                                 : 2;
@@ -339,13 +367,11 @@ static void release_front(Client *c) {
     c->head = event->next;
     if (!c->head)
         c->tail = NULL;
-    free(event->data);
     if (event->info.id && event->info.kind != METHOD) {
+        free(event->data);
         *event = (Event){0};
     } else {
-        c->count--;
-        c->bytes -= event->info.size + event->info.meta;
-        free(event);
+        free_incoming(c, event);
     }
 }
 
@@ -443,6 +469,15 @@ int32_t biot_work(Client *c) {
         c->next_connect_step_ns = ns + 100000000; // 100 ms, no sleep
     }
     IoTHubClientCore_LL_DoWork(c->ll);
+    // The pinned transport reconnects after a PUBACK timeout without
+    // restoring its topic flags. Reset the registration after CONNACK,
+    // outside the callback, so a fresh session gets a real SUBSCRIBE.
+    if (c->rearm_methods && c->connected) {
+        if (IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, NULL, NULL) ||
+            IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, method, c))
+            return 2;
+        c->rearm_methods = false;
+    }
     return c->overflow ? 1 : 0;
 }
 

@@ -99,6 +99,11 @@ request is dropped before delivery. The receive queue bounds memory used by
 copied requests and a separate count limits retained handles. The local
 deadline is cooperative. MQTT replies are QoS 0 and are never replayed.
 
+On disconnect the adapter releases queued calls before reserving room for
+the connection event. The pinned [telemetry timeout path](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2489-L2520)
+can reconnect without restoring subscription flags. After the next CONNACK
+the adapter resets the method registration to force a new SUBSCRIBE.
+
 The broker can restore subscriptions after a crash. On graceful close we
 request a method unsubscribe. When methods are disabled we copy the pinned
 MQTT provider table and suppress its method subscribe function. This keeps

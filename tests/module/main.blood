@@ -138,16 +138,27 @@ priv fn no_retry(mut c: azure_iot.ModuleClient) -> bool
     false
 }
 
-priv fn send_timeout(mut c: azure_iot.ModuleClient) -> bool
+priv fn send_timeout(mut c: azure_iot.ModuleClient, recover: bool) -> bool
     needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
     let sent = c.send(azure_iot.Message { body: [0, 42, 255] })?
     let timer = std.time.Timer.start()
+    let expired = false
+    let disconnected = false
     while timer.elapsed_ms() < 140000 {
         if c.poll()? is .Some(event) {
             match event {
                 .Connected => {},
                 .Delivery { id, outcome } => {
-                    return id == sent && outcome == .TimedOut && c.pending() == 0
+                    if id != sent || outcome != .TimedOut || c.pending() != 0 { return false }
+                    if !recover { return true }
+                    expired = true
+                },
+                .Disconnected { reason } => {
+                    disconnected = expired && reason == .CommunicationError
+                },
+                .Method { request } if disconnected && request.name == "ping" => {
+                    c.respond(request, 200)?
+                    return true
                 },
                 _ => return false,
             }
@@ -295,7 +306,9 @@ priv fn run(mode: str) -> bool
     if mode == "offline" { return offline()? }
     if mode == "methods" { return methods()? }
     let opts = azure_iot.Options {
-        receive_inputs: mode != "twins" && mode != "timeout" && mode != "on-demand",
+        receive_inputs: mode != "twins" && mode != "timeout" &&
+                        mode != "method-timeout" && mode != "on-demand",
+        receive_methods: mode == "method-timeout",
         watch_twin: mode == "twins",
         max_pending: if mode == "stall" || mode == "lost" || mode == "overflow" { 1 } else { 4 },
         max_incoming_bytes: if mode == "overflow" { 128 } else { 1048576 },
@@ -307,7 +320,7 @@ priv fn run(mode: str) -> bool
     let ok = match mode {
         "lost" | "stall" => stalled(mut client, mode)?,
         "overflow" => overload(mut client)?,
-        "timeout" => send_timeout(mut client)?,
+        "timeout" | "method-timeout" => send_timeout(mut client, mode == "method-timeout")?,
         "no-retry" => no_retry(mut client)?,
         "on-demand" => on_demand(mut client)?,
         "twins" => twins(mut client)?,

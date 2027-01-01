@@ -30,3 +30,13 @@ test "method requests preserve JSON text without accepting malformed frames" {
     let big = std.text.from_utf8(Vec.filled(MAX_METHOD + 1, 32))?
     assert (try validate_payload(big)) == .Err(.TooLarge)
 }
+
+test "method payloads accept up to 128 nested containers" {
+    let body = "0"
+    for _ in 0..128 { body = "[$body]" }
+    validate_payload(body)?
+    assert method_request(1, "echo", body).is_some()
+    let deeper = "[$body]"
+    assert (try validate_payload(deeper)) == .Err(.InvalidMethodPayload)
+    assert method_request(1, "echo", deeper).is_none()
+}
