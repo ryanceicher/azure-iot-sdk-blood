@@ -223,6 +223,7 @@ class Peer:
         self.stats = {
             "tls": sock.version(),
             "mqtt": "3.1.1",
+            "subscription_filters": 0,
             "pubacks_from_client": self.acks,
             "pubacks_from_peer": [],
             "publications": [],
@@ -264,19 +265,22 @@ class Peer:
         require((token["sr"], token["se"]) in signatures, "CONNECT did not use workload signature")
 
     def connack(self, status=0, *, resumed=False):
+        self.stats["session_present"] = resumed
         self.sock.sendall(bytes([32, 2, int(resumed), status]))
 
-    def subscribe(self, data):
+    def subscribe(self, data, *, acknowledge=True):
         require(len(data) > 2, "empty subscription")
         rest = data[2:]
         qos = bytearray()
         while rest:
             name, rest = take(rest)
             require(rest and rest[0] <= 1, "bad subscription QoS")
+            self.stats["subscription_filters"] += 1
             self.subscriptions.add(name.decode())
             qos.append(rest[0])
             rest = rest[1:]
-        self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
+        if acknowledge:
+            self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
 
     @contextlib.contextmanager
     def together(self):

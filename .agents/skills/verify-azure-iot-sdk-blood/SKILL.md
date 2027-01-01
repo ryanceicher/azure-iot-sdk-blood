@@ -34,8 +34,16 @@ binaries directly with inherited credentials or point the peer at live Edge.
 Use `--case methods --case method-limits --case method-reconnect --case method-opt-out --case method-timeout` for the
 method server, out-of-order replies, concurrent telemetry and reported state,
 expiry, overload and restored subscriptions after opting out. The last case
-withholds PUBACK for about 120 s and checks method subscription recovery.
-Replies use QoS 0.
+withholds PUBACK for about 120 s and checks the retransmission, timeout,
+disconnect, new telemetry, input ACK, twin snapshot and patch, and a method
+reply on a fresh session. Replies use QoS 0. Use `--case timeout-resumed`
+for the same timeout with retained filters and an explicit twin read.
+`--case timeout-interrupted` staggers two sends by five seconds and withholds
+the replacement SUBACK through the second expiry. A resumed third session
+must request the unconfirmed filters again. Use
+`--case subscription-reconnect` for an ordinary drop with methods disabled.
+Compare session-present flags, filter counts, publication IDs and both
+directions of PUBACK in the saved record.
 
 Use `--case invoke --case invoke-failures --case invoke-close --case invoke-paused`
 to exercise concurrent HTTPS calls, MQTT progress, failures and deadlines.

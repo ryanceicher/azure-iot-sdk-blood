@@ -1,0 +1,37 @@
+--- a/iothub_client/src/iothubtransport_mqtt_common.c
++++ b/iothub_client/src/iothubtransport_mqtt_common.c
+@@ -211,2 +211,3 @@
+     STRING_HANDLE topic_NotifyState;
++    size_t pending_subacks;
+     STRING_HANDLE topic_InputQueue;
+@@ -2115,2 +2116,21 @@
+                         transport_data->currPacketState = CONNACK_TYPE;
++                        // A local PUBACK timeout bypasses processErrorCallback.
++                        // Only the transport sees the CONNACK session-present bit.
++                        if (!connack->isSessionPresent || transport_data->pending_subacks != 0)
++                        {
++                            // A second timeout can interrupt resubscription. A retained
++                            // session does not prove the broker installed those filters.
++                            transport_data->pending_subacks = 0;
++                            if (transport_data->topic_InputQueue != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_INPUT_QUEUE_TOPIC;
++                            if (transport_data->topic_DeviceMethods != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_DEVICE_METHOD_TOPIC;
++                            if (transport_data->topic_GetState != NULL)
++                            {
++                                transport_data->twin_resp_sub_recv = false;
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_GET_REPORTED_STATE_TOPIC;
++                            }
++                            if (transport_data->topic_NotifyState != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_NOTIFICATION_STATE_TOPIC;
++                        }
+                         transport_data->isRecoverableError = true;
+@@ -2158,2 +2178,4 @@
+                     size_t index = 0;
++                    if (transport_data->pending_subacks != 0)
++                        transport_data->pending_subacks--;
+                     for (index = 0; index < suback->qosCount; index++)
+@@ -2394,2 +2416,3 @@
+             {
++                transport_data->pending_subacks++;
+                 transport_data->topics_ToSubscribe &= ~topic_subscription;

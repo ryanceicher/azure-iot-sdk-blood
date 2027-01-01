@@ -52,7 +52,8 @@ jobs:
   blood:
     name: Blood Linux AMD64
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Four real PUBACK timeout cases plus a 61 s retransmit and native setup.
+    timeout-minutes: 15
     env:
       BLOOD_CC: /usr/lib/llvm-18/bin/clang
     steps:

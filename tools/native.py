@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import os
 import platform
 import shutil
@@ -16,7 +17,10 @@ SDK = PREFIX / "sdk"
 REVISION = "97cb2a98767a101d7bfeb51436bd838727d7eef1"
 ORIGIN = "https://github.com/Azure/azure-iot-sdk-c.git"
 # Increment for a change to the CMake configuration or installation layout.
-STAMP = f"{REVISION} linux-amd64 mqtt-edge-openssl-1\n"
+PATCH = ROOT / "tools/restore-topics.patch"
+STAMP = (
+    f"{REVISION} linux-amd64 mqtt-edge-openssl-1 {hashlib.sha256(PATCH.read_bytes()).hexdigest()}\n"
+)
 LIBRARIES = (
     "iothub_client_mqtt_transport",
     "umqtt",
@@ -61,6 +65,9 @@ def setup():
         status = subprocess.check_output(["git", "submodule", "status"], cwd=source)
         if any(not line.startswith(b" ") for line in status.splitlines()):
             raise ValueError("a submodule differs from the pinned Azure C SDK")
+        # Apply to the disposable pinned tree only. The prefix stamp also
+        # binds the fix so a previous transport cannot be silently relinked.
+        run("git", "apply", "--index", PATCH, cwd=source)
         # The upstream CSR generator is unrelated to module SAS and requires an
         # older OpenSSL API. Select its upstream compatibility stub, retaining
         # OpenSSL peer and hostname verification in the actual TLS transport.
