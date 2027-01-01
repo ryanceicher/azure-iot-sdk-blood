@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_adapter import digest
 from check_candidate import EXAMPLES, build
 from edge_peer import laboratory, require
 from method_peer import gateway
@@ -26,7 +27,7 @@ def exchange(name, binary):
                 with gateway(lab, fault, port=443) as server:
                     with lab.run(binary, "device", "leaf", "probe", "{}") as child:
                         if fault:
-                            finish(child, 2, b"Call failed: Transport\n")
+                            finish(child, 2, b"Call failed: MethodFailure.Transport\n")
                             require(
                                 server.attempts == 1 and not server.requests, "bad TLS rejection"
                             )
@@ -50,9 +51,21 @@ def main(exe, rev, url):
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
     work = Path.cwd()
     require(not (work / "source").exists(), "source checkout still present")
-    offline = {name: build(work, os.environ, exe, rev, url, name, True) for name in EXAMPLES}
-    peers = {name: exchange(name, work / "rebuild" / name / "app") for name in EXAMPLES}
-    print(json.dumps({"offline": offline, "simulated": peers}))
+    offline = {}
+    peers = {}
+    step = "rebuild"
+    try:
+        for name in EXAMPLES:
+            step = "rebuild-" + name
+            offline[name] = build(work, os.environ, exe, rev, url, name, True)
+            step = "simulate-" + name
+            binary = work / "rebuild" / name / "app"
+            require(digest(binary) == offline[name]["binary_sha256"], "binary changed")
+            peers[name] = exchange(name, binary)
+        step = "peers-complete"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass  # The parent requires the final step and fails with the last safe checkpoint.
+    print(json.dumps({"step": step, "offline": offline, "simulated": peers}))
 
 
 if __name__ == "__main__":

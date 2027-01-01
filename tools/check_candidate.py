@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -175,6 +176,7 @@ def rehearse(work, env, exe, rev, mirror, record):
         timeout=300,
     )
     record.update(json.loads(result))
+    require(record["step"] == "peers-complete", "offline checks failed")
     for name in EXAMPLES:
         require(
             builds[name]["lock_sha256"] == record["offline"][name]["lock_sha256"],
@@ -186,6 +188,8 @@ def rehearse(work, env, exe, rev, mirror, record):
 
 def check(args, record):
     require(re.fullmatch("[0-9a-f]{40}", args.rev), "invalid commit")
+    if args.local:
+        require([name for _, name in socket.if_nameindex()] == ["lo"], "isolate local rehearsal")
     require(
         run(tool.ROOT, os.environ, "git", "rev-parse", "HEAD") == args.rev,
         "run the checked-out candidate",
@@ -214,7 +218,9 @@ def check(args, record):
         record["blood"] = run(work, env, exe, "--version")
         for name, command in (("clang", cc), ("lld", cc.with_name("ld.lld")), ("git", "git")):
             text = run(work, env, command, "--version")
-            record[name] = re.search(r"\d+\.\d+\.\d+", text)[0]
+            match = re.search(r"\d+\.\d+\.\d+", text)
+            require(match, "unexpected tool version")
+            record[name] = match[0]
         rehearse(work, env, exe, args.rev, args.local, record)
 
 
