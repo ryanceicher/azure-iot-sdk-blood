@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from hashlib import sha256
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +63,11 @@ def pins():
     return catalog
 
 
+def inputs_digest():
+    inputs = dict(catalog=pins(), options=BUILD_OPTIONS, libraries=LIBRARIES, stamp=STAMP)
+    return sha256(dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def notices(directory):
     catalog = pins()
     expected = {"thirdpartynotice.txt": catalog["third_party_notice_sha256"]}
@@ -108,6 +113,11 @@ def verify():
     stamp = SDK / "revision"
     if not stamp.is_file() or stamp.read_text() != STAMP:
         raise ValueError("run make setup-native with the matching SDK revision")
+    inputs = SDK / "inputs.sha256"
+    if not inputs.is_file() or inputs.read_text() != inputs_digest() + "\n":
+        raise ValueError(
+            "SDK build inputs changed. Move the prefix aside and run make setup-native"
+        )
     notices(SDK / "licenses")
     for name in LIBRARIES:
         if not (SDK / "lib" / f"lib{name}.a").is_file():
@@ -151,6 +161,7 @@ def setup():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         (stage / "revision").write_text(STAMP)
+        (stage / "inputs.sha256").write_text(inputs_digest() + "\n")
         stage.rename(SDK)
     verify()
 

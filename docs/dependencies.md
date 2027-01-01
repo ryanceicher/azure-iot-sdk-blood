@@ -9,8 +9,9 @@ are separate build inputs or local products. Keep generated assets under
 ## Stage the source notices
 
 Use a clean reviewed Git checkout on Linux AMD64 after
-[trusted setup](../CONTRIBUTING.md#trusted-setup). A prefix built before the
-notice check lacks the Azure third-party notice. Move that old local
+[trusted setup](../CONTRIBUTING.md#trusted-setup). Setup records the SHA-256
+of the native source catalog, build options, archive order and build stamp
+in the private prefix. For a missing or changed digest, move that old local
 `dist/native/sdk` aside, run `make setup-native` and check the new prefix.
 Do not edit its stamp.
 
@@ -44,9 +45,11 @@ only some objects and headers can contribute code independently.
 
 ## Inspect compiled assets
 
-Run only in a trusted build environment. The compiled check rebuilds the
-local examples and uses GNU ar, readelf and ldd. Never point it at
-untrusted downloads. To include the optional [module](container.md), build
+Run only in a trusted build environment. Compiled staging rebuilds the
+local examples. Verification inspects the existing executables. Both use
+GNU ar, readelf and **ldd before comparing evidence**, so use only trusted
+locally built binaries and images. Never inspect untrusted downloads this
+way. To include the optional [module](container.md), build
 the clean commit with its revision label and inspect the immutable image ID.
 
 ```sh
@@ -70,12 +73,15 @@ host-only check. The output adds two evidence files.
 - `BUILD.json` records the archive and member hashes, including duplicate
   names, all 11 input archives, host ELF dependencies and resolved file
   digests. With an image it also records the digest, installed Ubuntu
-  packages and versions, executable hashes and resolved library names.
+  packages and versions, executable hashes and library-to-package mappings.
   Image inspection checks package presence, revision, platform, runtime
   user and the installed project and third-party notices.
 - `SBOM.cdx.json` uses [CycloneDX 1.6 JSON](https://cyclonedx.org/docs/1.6/json/).
   Validate with its [JSON schema](https://cyclonedx.org/schema/bom-1.6.schema.json).
-  The local build and optional Ubuntu module have distinct components.
+  Host executables link to their interpreter, direct and transitive shared
+  libraries, compiler and local adapter inputs. Image executables link to
+  the selected sources, compiler and Ubuntu packages owning their runtime
+  libraries. Local archive hashes describe only the host build.
   Preserve both evidence files with the exact asset they describe.
   Local compiler and operating-system updates can change these results.
 

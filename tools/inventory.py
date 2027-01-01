@@ -31,7 +31,9 @@ def encode(value):
 
 
 def output(*args, cwd=ROOT):
-    return subprocess.check_output(args, cwd=cwd, timeout=90, text=True).strip()
+    return subprocess.check_output(
+        args, cwd=cwd, timeout=90, text=True, env={**os.environ, "LC_ALL": "C"}
+    ).strip()
 
 
 def checkout():
@@ -89,6 +91,7 @@ def source_files(head):
             archive=ARCHIVE,
             abi=3,
             stamp=native.STAMP.strip(),
+            inputs_sha256=native.inputs_digest(),
             sources=sources,
             cmake=list(native.BUILD_OPTIONS),
             order=list(native.LIBRARIES),
@@ -149,10 +152,13 @@ def archive_evidence(prefix):
     return {"sha256": digest(target.read_bytes()), "members": actual, "inputs": inputs}
 
 
-def needed(exe):
+def needed(exe, *, allow_empty=False):
     listing = output("readelf", "-d", exe)
     names = sorted(re.findall(r"\(NEEDED\).*?\[([A-Za-z0-9_.+-]+)\]", listing))
-    require(names and len(names) == listing.count("(NEEDED)"), "invalid dynamic dependencies")
+    require(
+        (names or allow_empty) and len(names) == listing.count("(NEEDED)"),
+        "invalid dynamic dependencies",
+    )
     return names
 
 
@@ -201,16 +207,45 @@ def stage(folder, files):
         root.rename(folder)
 
 
+def resolved_paths(listing):
+    paths = {}
+    for line in listing.splitlines():
+        if line.strip().startswith("linux-vdso.so."):
+            continue  # Supplied by the kernel, with no backing file.
+        match = re.fullmatch(r"\s*(?:(\S+) => )?(/\S+) \(0x[a-f0-9]+\)\s*", line)
+        require(match, "unresolved ELF input")
+        name, path = match.groups()
+        soname = Path(name or path).name
+        require(soname not in paths, "ambiguous ELF input")
+        paths[soname] = Path(path)
+    require(paths, "unresolved ELF inputs")
+    return paths
+
+
 def resolve_elf(exe):
-    # Only run this on the trusted just-built examples. Do not invoke ldd on downloads.
+    # Both staging and verification require trusted binaries. Never run ldd on downloads.
     required = needed(exe)
-    listing = output("ldd", exe)
-    resolved = {
-        Path(name).name: blood.digest(Path(path)).hex()
-        for name, path in re.findall(r"^\s*(\S+) => (/\S+) ", listing, re.M)
-    }
-    require("not found" not in listing and set(required) <= resolved.keys(), "unresolved ELF input")
-    return dict(sha256=blood.digest(exe).hex(), needed=required, resolved=resolved)
+    paths = resolved_paths(output("ldd", exe))
+    loaders = re.findall(r"Requesting program interpreter: (/\S+)\]", output("readelf", "-l", exe))
+    require(len(loaders) == 1, "missing ELF interpreter")
+    interpreter = Path(loaders[0]).name
+    links = {name: needed(path, allow_empty=True) for name, path in paths.items()}
+    pending = [*required, interpreter]
+    reached = set()
+    while pending:
+        name = pending.pop()
+        if name not in reached:
+            require(name in links, "unresolved ELF dependency")
+            reached.add(name)
+            pending.extend(links[name])
+    require(reached == paths.keys(), "unexplained ELF dependency")
+    return dict(
+        sha256=blood.digest(exe).hex(),
+        needed=required,
+        interpreter=interpreter,
+        links=links,
+        resolved={name: blood.digest(path).hex() for name, path in paths.items()},
+    )
 
 
 def image_evidence(ref, head, manifest):
@@ -272,9 +307,17 @@ def image_evidence(ref, head, manifest):
         require(re.fullmatch(r"[a-z0-9_-]+", name), "unexpected module binary")
         result = inspect('sha256sum "$1" && ldd "$1"', "sh", "/opt/module/" + name)
         hashes, listing = result.split("\n", 1)
-        deps = sorted(re.findall(r"^\s*([A-Za-z0-9_.+-]+) => /", listing, re.M))
-        require(deps and "not found" not in listing, "unresolved image library")
-        apps[name] = dict(sha256=hashes.split()[0], resolved=deps)
+        paths = resolved_paths(listing)
+        owners = inspect(
+            'for path do dpkg-query -S "$(readlink -f "$path")"; done', "sh", *paths.values()
+        ).splitlines()
+        installed_ids = {p["name"] + ":" + p["architecture"] for p in packages}
+        resolved = {}
+        for library, owner in zip(paths, owners, strict=True):
+            package = owner.split(": ", 1)[0]
+            require(package in installed_ids, "unexpected library package")
+            resolved[library] = package
+        apps[name] = dict(sha256=hashes.split()[0], resolved=resolved)
     require(set(apps) == set(applications()), "unexpected module contents")
     return dict(id=image_id, digest=data["Digest"], packages=packages, binaries=apps)
 
@@ -321,10 +364,12 @@ def cyclonedx(manifest, audit):
         use="combined static archive",
     )
     inputs = []
+    sources = []
     for path, source in manifest["native"]["sources"].items():
         if not source["archives"]:
             continue
         source_ref = "source:" + path
+        sources.append(source_ref)
         component(
             source_ref,
             "library",
@@ -342,6 +387,7 @@ def cyclonedx(manifest, audit):
             dependencies(ref, [source_ref])
     dependencies("adapter", inputs)
     resolved = {}
+    shared_links = {}
     products = ["adapter"]
     for name, binary in audit["binaries"].items():
         ref = "host:" + name
@@ -351,9 +397,13 @@ def cyclonedx(manifest, audit):
             require(
                 resolved.setdefault(soname, checksum) == checksum, "inconsistent shared libraries"
             )
-        dependencies(ref, ["adapter", "blood", *("system:" + lib for lib in binary["needed"])])
+            libs = binary["links"][soname]
+            require(shared_links.setdefault(soname, libs) == libs, "inconsistent ELF links")
+        direct = {*binary["needed"], binary["interpreter"]}
+        dependencies(ref, ["adapter", "blood", *("system:" + lib for lib in direct)])
     for name, checksum in sorted(resolved.items()):
         component("system:" + name, "library", name, checksum=checksum, use="resolved host runtime")
+        dependencies("system:" + name, ["system:" + lib for lib in shared_links[name]])
     if "image" in audit:
         image = audit["image"]
         products.append("image")
@@ -372,6 +422,8 @@ def cyclonedx(manifest, audit):
         for name, binary in image["binaries"].items():
             ref = "image:" + name
             component(ref, "application", name, checksum=binary["sha256"], use="image executable")
+            runtime = {"deb:" + owner for owner in binary["resolved"].values()}
+            dependencies(ref, ["blood", *sources, *runtime])
             packaged.append(ref)
         dependencies("image", packaged)
     dependencies("project", products)

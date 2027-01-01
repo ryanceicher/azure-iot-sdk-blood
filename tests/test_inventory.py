@@ -63,6 +63,32 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.notices(self.root)
 
+    def test_cached_prefix_is_bound_to_catalog_and_build_options(self):
+        (self.root / "revision").write_text(native.STAMP)
+        lib = self.root / "lib"
+        lib.mkdir()
+        for name in native.LIBRARIES:
+            (lib / f"lib{name}.a").touch()
+        with patch.object(native, "SDK", self.root), patch.object(native, "notices"):
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                native.setup()
+            (self.root / "inputs.sha256").write_text(native.inputs_digest() + "\n")
+            native.setup()
+            for field in ("origin", "revision"):
+                catalog = native.pins()
+                catalog["sources"]["umqtt"][field] += "-changed"
+                with (
+                    patch.object(native, "pins", return_value=catalog),
+                    self.assertRaisesRegex(ValueError, "inputs changed"),
+                ):
+                    native.setup()
+            with (
+                patch.object(native, "BUILD_OPTIONS", (*native.BUILD_OPTIONS, "-DNEW=ON")),
+                self.assertRaisesRegex(ValueError, "inputs changed"),
+            ):
+                native.setup()
+            native.setup()
+
     def test_duplicate_archive_names_require_both_contents(self):
         def member(name, data):
             path = self.root / data / name
@@ -126,3 +152,85 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "revision"):
                 inv.image_evidence("candidate", "new", {})
             command.assert_called_once()
+
+    def test_dynamic_loader_and_transitive_inputs(self):
+        listing = (
+            "linux-vdso.so.1 (0x0)\n"
+            "liba.so => /usr/lib/liba.so (0x01)\n"
+            "libb.so => /usr/lib/libb.so (0x02)\n"
+            "/lib64/ld-linux.so (0x03)"
+        )
+        sections = {
+            "example": ["liba.so"],
+            "liba.so": ["libb.so"],
+            "libb.so": ["ld-linux.so"],
+            "ld-linux.so": [],
+        }
+
+        def inspect(tool, *args):
+            if tool == "ldd":
+                return listing
+            if args[0] == "-l":
+                return "[Requesting program interpreter: /lib64/ld-linux.so]"
+            return "\n".join(f"(NEEDED) Shared library: [{v}]" for v in sections[args[1].name])
+
+        with (
+            patch.object(inv, "output", inspect),
+            patch.object(inv.blood, "digest", return_value=b"a"),
+        ):
+            binary = inv.resolve_elf(Path("example"))
+            self.assertEqual(binary["interpreter"], "ld-linux.so")
+            self.assertEqual(binary["links"]["liba.so"], ["libb.so"])
+            sections["liba.so"] = []
+            with self.assertRaisesRegex(ValueError, "unexplained"):
+                inv.resolve_elf(Path("example"))
+            sections["liba.so"] = ["absent.so"]
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                inv.resolve_elf(Path("example"))
+
+    def test_sbom_separates_host_libraries_from_image_packages(self):
+        manifest = dict(
+            version="0.1.0",
+            revision="f" * 40,
+            blood=dict(version="0.0.30", archive_sha256="a" * 64),
+            native=dict(sources=native.pins()["sources"]),
+        )
+        sums = dict(sha256="c" * 64)
+        audit = dict(
+            archive=dict(inputs=dict.fromkeys(native.LIBRARIES, sums), **sums),
+            binaries=dict(
+                example=dict(
+                    needed=["a"],
+                    interpreter="loader",
+                    links={"a": ["b"], "b": [], "loader": []},
+                    resolved=dict.fromkeys(("a", "b", "loader"), "b" * 64),
+                    **sums,
+                )
+            ),
+            image=dict(
+                digest="sha256:" + "d" * 64,
+                packages=[dict(name="p", architecture="amd64", version="1")],
+                binaries=dict(example=dict(resolved={"x": "p:amd64", "y": "p:amd64"}, **sums)),
+            ),
+        )
+        bom = inv.cyclonedx(manifest, audit)
+        links = {item["ref"]: item["dependsOn"] for item in bom["dependencies"]}
+        refs = {c["bom-ref"] for c in bom["components"]}
+
+        def reachable(start):
+            found = set()
+            pending = [start]
+            while pending:
+                node = pending.pop()
+                if node not in found:
+                    pending.extend(links.get(node, []))
+                    found.add(node)
+            return found
+
+        host = reachable("host:example")
+        image = reachable("image:example")
+        self.assertEqual(reachable("project"), refs | {"project"})
+        self.assertTrue({"adapter", "system:a", "system:b", "system:loader"} <= host - image)
+        self.assertIn("deb:p:amd64", image - host)
+        self.assertTrue({"blood", "source:umqtt"} <= host & image)
+        self.assertEqual(links["image:example"].count("deb:p:amd64"), 1)
