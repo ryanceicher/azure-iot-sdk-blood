@@ -8,8 +8,8 @@ from pathlib import Path
 MAX_BYTES = 1024 * 1024
 
 
-def git(*args: str) -> bytes:
-    return subprocess.check_output(["git", *args])
+def git(*args: str, env=None) -> bytes:
+    return subprocess.check_output(["git", *args], env=env)
 
 
 def text_problem(data: bytes) -> str | None:
@@ -47,17 +47,21 @@ def staged_paths() -> set[bytes]:
     return set(paths.split(b"\0")[:-1])
 
 
+def index_entries(env=None):
+    fields = "--format=%(objectmode) %(objectname) %(objectsize) %(stage)%x09%(path)"
+    for record in git("ls-files", "-z", fields, env=env).split(b"\0")[:-1]:
+        metadata, path = record.split(b"\t", 1)
+        mode, oid, size, stage = metadata.decode("ascii").split()
+        yield path, mode, oid, size, stage
+
+
 def check_index() -> int:
     if git("rev-parse", "--show-prefix").strip():
         raise ValueError("run from the repository root")
     paths = staged_paths()
-    fields = "--format=%(objectmode) %(objectname) %(objectsize) %(stage)%x09%(path)"
-    records = git("ls-files", "-z", fields).split(b"\0")[:-1]
     errors = []
     rules = None
-    for record in records:
-        metadata, raw_path = record.split(b"\t", 1)
-        mode, oid, size, stage = metadata.decode("ascii").split()
+    for raw_path, mode, oid, size, stage in index_entries():
         path = raw_path.decode("utf-8", errors="surrogateescape")
         if stage != "0":
             problem = "resolve the merge conflict and stage the result"
