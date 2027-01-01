@@ -1,7 +1,9 @@
 """Exercise the public Markdown parser without contacting GitHub."""
 
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -107,3 +109,28 @@ class EvidenceTests(unittest.TestCase):
                 "The check rejected the report and passed after cleanup.",
             )
         )
+
+    def test_event_mode_outputs_only_a_number_or_authorized_exception(self):
+        reason = "Issue exception approved by @ryanceicher — repair a broken link"
+        for login, body, expected in (
+            ("contributor", EXAMPLE, "123"),
+            ("contributor", EXAMPLE.replace(ISSUE, reason), None),
+            ("ryanceicher", EXAMPLE.replace(ISSUE, reason), "exempt"),
+            ("ryanceicher", EXAMPLE.replace(HEAD, "0" * 40), None),
+            ("contributor", None, None),
+        ):
+            pr = {"body": body, "head": {"sha": HEAD}, "user": {"login": login}}
+            with self.subTest(login=login, expected=expected), tempfile.TemporaryDirectory() as tmp:
+                event = Path(tmp) / "event.json"
+                event.write_text(json.dumps({"pull_request": pr}))
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", ROOT / "tools/pr_gate.py", "--event", event],
+                    capture_output=True,
+                    text=True,
+                )
+                if expected:
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(result.stdout, expected + "\n")
+                else:
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, "")

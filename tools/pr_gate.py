@@ -1,12 +1,15 @@
 """Check visible PR evidence from stdin. Never execute or print contributor text."""
 
 import argparse
+import json
 import re
 import sys
+from pathlib import Path
 
 SECTIONS = ("Scope", "Before", "After", "Commands", "Independent review")
 ISSUE = re.compile(r"Closes #([1-9][0-9]{0,9})", re.I)
-EXCEPTION = "Issue exception approved by @ryanceicher — "
+MAINTAINER = "ryanceicher"
+EXCEPTION = f"Issue exception approved by @{MAINTAINER} — "
 PLACEHOLDER = re.compile(
     r"(?:n/?a|none|todo|tbd|pending|placeholder|fill (?:this )?in|looks (?:fine|good)|"
     r"lgtm|all good|(?:all )?(?:tests?|checks?) pass(?:ed)?|verified|done|no issue|"
@@ -91,12 +94,29 @@ def parse(body, head):
     return links[0]
 
 
+def parse_event(event):
+    pr = event["pull_request"]
+    issue = parse(pr["body"] or "", pr["head"]["sha"])
+    if issue is None and pr["user"]["login"] != MAINTAINER:
+        raise ValueError("Only the maintainer can record a tracking issue exception")
+    return issue
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--head", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--head", help="check Markdown on stdin for this exact commit")
+    source.add_argument("--event", type=Path, help="read a GitHub pull_request event as data")
     args = parser.parse_args()
     try:
-        issue = parse(sys.stdin.read(), args.head)
+        if args.event:
+            issue = parse_event(json.loads(args.event.read_bytes()))
+            # Only a validated number or a fixed marker crosses the CI shell boundary.
+            print(issue if issue is not None else "exempt")
+        else:
+            parse(sys.stdin.read(), args.head)
+            print("Checked visible evidence for the current head.")
+    except (OSError, TypeError, KeyError, json.JSONDecodeError, UnicodeError):
+        sys.exit("Invalid PR event data")
     except ValueError as exc:
         sys.exit(f"PR evidence incomplete — {exc}")
-    print("Checked visible evidence for the current head.")
