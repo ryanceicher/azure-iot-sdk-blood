@@ -19,11 +19,24 @@ from unittest.mock import patch
 
 import blood_toolchain as tool
 import native
-from edge_peer import GET, REPORT, TELEMETRY, TWIN_RES, laboratory, require
+from edge_peer import GET, REPORT, TELEMETRY, TWIN_RES, laboratory
 from method_peer import gateway
 from verify_edge import SOURCE, call, deadline, output, reply, twin_request
 
 ROOT = tool.ROOT
+
+
+class LifetimeFailure(ValueError):
+    """Only fixed local assertions can supply a shareable failure reason."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise LifetimeFailure(reason)
+
+
+def failure_reason(problem):
+    return str(problem) if isinstance(problem, LifetimeFailure) else type(problem).__name__
 
 
 def build(stage):
@@ -234,7 +247,7 @@ def main():
         record.update(status="passed", stage="complete")
         return 0
     except (OSError, EOFError, ValueError, RuntimeError, subprocess.SubprocessError) as problem:
-        record["failure"] = type(problem).__name__
+        record["failure"] = failure_reason(problem)
         return 1
     finally:
         record["seconds"] = round(time.monotonic() - clock, 3)

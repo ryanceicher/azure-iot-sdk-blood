@@ -6,10 +6,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
-    from check_lifetime import check_samples
+    from check_lifetime import LifetimeFailure, check_samples, failure_reason
 
 
 class LifetimeTests(unittest.TestCase):
+    def test_shareable_failure(self):
+        self.assertEqual(failure_reason(ValueError("private body")), "ValueError")
+        with self.assertRaises(LifetimeFailure) as caught:
+            check_samples([], 8)
+        self.assertEqual(failure_reason(caught.exception), "incomplete lifetime run")
+
     def test_post_close_accounting(self):
         rows = [
             dict(owners=0, acquired=n, consumed=n, fds=3, live_bytes=size)
