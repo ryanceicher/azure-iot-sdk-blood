@@ -38,7 +38,7 @@ answers, overload and expiry. On that gateway a Blood caller also invoked a
 second module and a temporary MQTT device. The [API guide](docs/client.md#invoke-a-direct-method)
 explains how to distinguish method statuses from gateway failures.
 
-[Use the package](docs/client.md) · [Compatibility](docs/compatibility.md) · [Design](docs/architecture.md) · [All docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Use the package](docs/client.md) · [Compatibility](docs/compatibility.md) · [Design](docs/architecture.md) · [All docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Get help](SECURITY.md#get-help) · [Supported versions](SECURITY.md#supported-versions) · [Security](SECURITY.md#report-privately)
 
 ## License
 

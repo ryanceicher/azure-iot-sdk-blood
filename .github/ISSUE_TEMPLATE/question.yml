@@ -1,0 +1,19 @@
+name: Usage question
+description: Ask about documented behavior with a synthetic example.
+body:
+  - type: markdown
+    attributes:
+      value: Use [private reporting](https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new) for vulnerabilities. Never paste credentials, real identities, logs or message data.
+  - type: input
+    id: environment
+    attributes:
+      label: SDK revision, platform and compiler version
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to do?
+      description: Describe what you tried with a small, synthetic example.
+    validations:
+      required: true

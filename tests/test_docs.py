@@ -66,6 +66,12 @@ class DocumentationTests(GitFixture):
 
     def test_forms_and_template(self):
         for name, old, new, error in (
+            (
+                ".github/ISSUE_TEMPLATE/question.yml",
+                b"advisories/new",
+                b"issues/new",
+                "private reporting link",
+            ),
             (".github/ISSUE_TEMPLATE/config.yml", b"false", b"true", "private reporting link"),
             (
                 ".github/ISSUE_TEMPLATE/bug.yml",

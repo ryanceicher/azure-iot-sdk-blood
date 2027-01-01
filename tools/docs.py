@@ -13,6 +13,7 @@ from repo import git, staged_paths
 REPORT = "https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new"
 TEMPLATE = ".github/pull_request_template.md"
 FORMS = {
+    "question": {"environment", "question"},
     "bug": {"environment", "reproduction", "observed", "expected"},
     "feature": {"need", "scope", "proof"},
     "work-item": {"job", "scope", "exclusions", "proof"},
@@ -81,6 +82,11 @@ def check_forms():
         raise ValueError("Restore the private reporting link and issue form chooser")
     for name, expected in FORMS.items():
         form = yaml.safe_load(staged(f".github/ISSUE_TEMPLATE/{name}.yml"))
+        if not any(
+            item["type"] == "markdown" and REPORT in item["attributes"]["value"]
+            for item in form["body"]
+        ):
+            raise ValueError(f"Restore the private reporting link in {name}.yml")
         ids = []
         for item in form["body"]:
             if item["type"] == "markdown":
