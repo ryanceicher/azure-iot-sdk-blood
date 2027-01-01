@@ -235,7 +235,6 @@ static int begin(Call *call, Stage stage) {
         curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, 5000L) ||
         curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive) ||
         curl_easy_setopt(easy, CURLOPT_WRITEDATA, call) ||
-        curl_easy_setopt(easy, CURLOPT_PRIVATE, call) ||
         !header(call, "Content-Type: application/json") || !header(call, "Expect:"))
         return INVOKE_TRANSPORT;
     if (stage == POST) {
@@ -361,16 +360,20 @@ void invoker_work(Invoker *owner) {
     while ((msg = curl_multi_info_read(owner->multi, &left))) {
         if (msg->msg != CURLMSG_DONE)
             continue;
+        // Resolve the transfer from the owner's list before detaching it.
+        // Removing the easy handle also invalidates the completion message.
+        Call **p = &owner->calls;
+        while (*p && (*p)->easy != msg->easy_handle)
+            p = &(*p)->next;
         CURLcode result = msg->data.result;
-        Call *call = NULL;
-        curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &call);
-        curl_multi_remove_handle(owner->multi, msg->easy_handle);
+        if (!*p || curl_multi_remove_handle(owner->multi, msg->easy_handle)) {
+            cancel_all(owner, 1);
+            return;
+        }
+        Call *call = *p;
         int status = advance(call, result);
         if (!status)
             continue;
-        Call **p = &owner->calls;
-        while (*p != call)
-            p = &(*p)->next;
         *p = call->next;
         // A workload response (including the digest) never crosses the FFI.
         if (status == 200) {
