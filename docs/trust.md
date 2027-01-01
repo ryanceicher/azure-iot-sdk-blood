@@ -26,7 +26,7 @@ status and either literal `null` or `[payload omitted]`. Its JSON arguments
 can be visible to the shell and process inspector. Do not pass private
 data there. Applications using the API receive the entire result.
 
-The optional [worker example](https://github.com/ryanceicher/azure-iot-sdk-blood/pull/54)
+The optional [worker example](../examples/worker/README.md)
 writes the validated numeric threshold to standard error when it applies
 a setting. It also logs operation IDs, outcomes, status codes and counts.
 Use synthetic settings for the example. If a threshold is sensitive,

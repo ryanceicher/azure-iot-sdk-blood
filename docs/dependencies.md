@@ -1,6 +1,6 @@
 # Dependency inventory and notices
 
-The proposed download contains project source, its Apache-2.0
+The source download contains project source, its Apache-2.0
 [license](../LICENSE), a machine-readable inventory and notices. The
 compiler, fetched C repositories, native archive, executables and images
 are separate build inputs or local products. Keep generated assets under

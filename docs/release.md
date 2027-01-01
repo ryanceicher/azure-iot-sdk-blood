@@ -1,6 +1,6 @@
 # Rehearse and authorize a release
 
-Status is **unreleased**. Publication requires a separate decision by
+Publication requires an explicit decision by
 [the maintainer](../MAINTAINERS.md). The rehearsal has no publisher,
 network client, GitHub credentials or production signing key. Never
 treat a successful exercise as authorization.

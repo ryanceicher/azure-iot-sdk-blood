@@ -2,6 +2,8 @@
 
 [@ryanceicher](https://github.com/ryanceicher) maintains this independent project.
 Use [private reporting](SECURITY.md#report-privately) for security concerns.
+For private code-of-conduct or administrative inquiries, email
+[ryanceicher@gmail.com](mailto:ryanceicher@gmail.com).
 
 ## Merge review
 

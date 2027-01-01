@@ -10,9 +10,9 @@ access or global SDK install is needed.
 ## Prepare the adapter
 
 Choose a reviewed, published **full commit ID** from the project. The
-example prompts for it. Keep this ID with the application. The development
-package is 0.1.0 and the archive ABI is v3. A version number alone cannot
-identify a development build.
+example prompts for it. Keep this ID with the application. The package
+version is 0.1.0 and the archive ABI is v3. Always pin the full commit ID
+rather than a version number alone.
 
 ```sh
 set -eu

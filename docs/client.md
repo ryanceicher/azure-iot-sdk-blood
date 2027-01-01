@@ -1,6 +1,6 @@
 # Building a Blood module
 
-The [v0.1.0 development API](compatibility.md#v010-support-contract) targets
+The [v0.1.0 API](compatibility.md#v010-support-contract) targets
 Linux AMD64, Blood 0.0.30 and the IoT Edge 1.6 module environment.
 It supports one active client in a process and MQTT
 over TLS on TCP port 8883, plus HTTPS for direct method invocation. See the

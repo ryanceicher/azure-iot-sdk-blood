@@ -1,9 +1,9 @@
 # Azure IoT SDK for Blood
 
-[Build your first module](docs/quickstart.md) · [v0.1.0 release notes (unreleased)](CHANGELOG.md)
+[Build your first module](docs/quickstart.md) · [v0.1.0 release notes](CHANGELOG.md)
 
 Build an Azure IoT Edge module in Blood. This independent community project
-is unaffiliated with Microsoft. The [proposed v0.1.0 support contract](docs/compatibility.md#v010-support-contract)
+is unaffiliated with Microsoft. The [v0.1.0 support contract](docs/compatibility.md#v010-support-contract)
 targets Blood 0.0.30 on Linux AMD64 with IoT Edge 1.6 workload identity.
 It supports one active module client per process over the Azure IoT C SDK.
 
@@ -41,8 +41,7 @@ settings, needs a free `127.0.0.1:8883` and uses no Azure resources.
 `make sdk-check` also tests a fresh Git consumer, backpressure, twins,
 reconnect and unconfirmed shutdown.
 
-**Evidence boundary.** This is an unreleased SDK with local simulation
-evidence. Input is acknowledged when copied into memory. A peer PUBACK
+**Evidence boundary.** Local checks use synthetic peers. Input is acknowledged when copied into memory. A peer PUBACK
 does not prove routed delivery or cloud ingestion. In the separate
 [Edge Hub 1.6.8 routing test](docs/routing.md), an independent sink
 observed default and named outputs. A Linux AMD64 VM run on

@@ -1,6 +1,6 @@
 # Stage and verify a source candidate
 
-The proposed v0.1.0 download is source for Linux AMD64. It includes
+The v0.1.0 download is source for Linux AMD64. It includes
 the versioned notes, public examples, build and test inputs, project
 license, [dependency catalog and notices](dependencies.md). Executables,
 native archives, compiler installations and container images are local
@@ -43,7 +43,7 @@ machine-specific paths, embedded deployment settings and licensing.
 The four unsigned project assets are the following.
 
 - `azure_iot-0.1.0-source.tar.gz` has a single `azure_iot-0.1.0/` prefix.
-  Read `CHANGELOG.md` in this snapshot for the proposed notes.
+  Read `CHANGELOG.md` in this snapshot for the release notes.
 - `manifest.json` binds the project, full revision, version and intended
   tag to each file hash, archive hash, compiler pin, native ABI, build
   inputs and all SDK and submodule revisions.
