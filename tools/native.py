@@ -103,19 +103,28 @@ def setup():
 
 
 def compile_c(*args):
-    run(
-        os.environ.get("CC", "cc"),
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Wpedantic",
-        "-Werror",
-        "-fPIC",
-        "-O2",
-        "-isystem",
-        SDK / "include",
-        *args,
-    )
+    # Upstream installs its private transport and authorization headers flat,
+    # but the former still includes the latter via internal/.
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        internal = Path(work) / "internal"
+        internal.mkdir()
+        name = "iothub_client_authorization.h"
+        (internal / name).symlink_to(SDK / "include/azureiot" / name)
+        run(
+            os.environ.get("CC", "cc"),
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-fPIC",
+            "-O2",
+            "-isystem",
+            SDK / "include",
+            "-isystem",
+            work,
+            *args,
+        )
 
 
 def check_queue():

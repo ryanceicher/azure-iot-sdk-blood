@@ -9,6 +9,7 @@
 #include <azureiot/iothub_client_version.h>
 #include <azureiot/iothub_client_core_ll.h>
 #include <azureiot/iothubtransportmqtt.h>
+#include <azureiot/iothub_transport_ll_private.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -203,6 +204,21 @@ static void end_methods(Client *c, bool all) {
     }
 }
 
+// The broker may resume a method subscription even after a crash. The core
+// leaks the opaque handle if it receives a method without any callback. Keep
+// the callback installed on opted-out clients, but never request that topic.
+static int skip_method_subscription(IOTHUB_DEVICE_HANDLE handle) {
+    (void)handle;
+    return 0;
+}
+
+static const TRANSPORT_PROVIDER *without_methods(void) {
+    static TRANSPORT_PROVIDER provider; // Only accessed under the active owner guard.
+    provider = *MQTT_Protocol();
+    provider.IoTHubTransport_Subscribe_DeviceMethod = skip_method_subscription;
+    return &provider;
+}
+
 static int method(const char *name, const unsigned char *data, size_t size,
                   METHOD_HANDLE handle, void *context) {
     // One active owner, never reuse a token even after closing and reopening.
@@ -211,6 +227,8 @@ static int method(const char *name, const unsigned char *data, size_t size,
     uint64_t now = now_ns();
     if (c->closing || c->overflow || !c->connected || !now || !next_token)
         return reject_method(c, handle, 503);
+    if (!c->options.method_seconds)
+        return reject_method(c, handle, 404);
     size_t length = name ? strnlen(name, 129) : 0;
     if (!length || length > 128 || (size && !data))
         return reject_method(c, handle, 400);
@@ -336,8 +354,11 @@ void biot_close(Client *c) {
     // slots alive and distinguish teardown from actual peer responses.
     c->closing = true;
     end_methods(c, true);
-    if (c->ll)
+    if (c->ll) {
+        if (c->connected && c->options.method_seconds)
+            IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, NULL, NULL);
         IoTHubClientCore_LL_Destroy(c->ll);
+    }
     while (c->head)
         release_front(c);
     IoTHub_Deinit();
@@ -383,7 +404,8 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
         return NULL;
     }
     c->options = *options;
-    c->ll = IoTHubClientCore_LL_CreateFromEnvironment(MQTT_Protocol);
+    c->ll = IoTHubClientCore_LL_CreateFromEnvironment(
+        options->method_seconds ? MQTT_Protocol : without_methods);
     if (!c->ll) {
         *error = 4;
         biot_close(c);
@@ -398,8 +420,7 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
         IoTHubClientCore_LL_SetOption(c->ll, OPTION_CONNECTION_TIMEOUT, &timeout) ||
         IoTHubClientCore_LL_SetRetryPolicy(c->ll, retry, options->retry_seconds) ||
         IoTHubClientCore_LL_SetConnectionStatusCallback(c->ll, changed, c) ||
-        (options->method_seconds &&
-         IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, method, c)) ||
+        IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, method, c) ||
         (options->inputs && IoTHubClientCore_LL_SetInputMessageCallback(c->ll, NULL, input, c)) ||
         (options->watch_twin && IoTHubClientCore_LL_SetDeviceTwinCallback(c->ll, twin, c))) {
         biot_close(c);

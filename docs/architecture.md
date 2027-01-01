@@ -98,6 +98,14 @@ disconnect and teardown also consume outstanding handles. A stale queued
 request is dropped before delivery. The receive queue bounds memory used by
 copied requests and a separate count limits retained handles. The local
 deadline is cooperative. MQTT replies are QoS 0 and are never replayed.
+
+The broker can restore subscriptions after a crash. On graceful close we
+request a method unsubscribe. When methods are disabled we copy the pinned
+MQTT provider table and suppress its method subscribe function. This keeps
+a cleanup callback without requesting any methods. If the broker nevertheless
+delivers one, the callback consumes its handle with a 404 instead of handing
+it to Blood. The default core callback would leave the handle allocated.
+
 The [outbound LL method calls](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L339-L384)
 block and ignore the requested timeout. They are not used for replies.
 

@@ -24,6 +24,7 @@ from edge_peer import (
     certificate,
     laboratory,
     require,
+    take,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -398,7 +399,36 @@ def method_reconnect(lab, app):
             finish(child)
 
 
+def method_opt_out(lab, app):
+    with lab.run(app, "methods") as child, lab.accept() as peer:
+        method_session(peer)
+        call(peer, "quit", "last")
+        reply(peer, "last", 503)
+        op, data = peer.packet()
+        require(op == 162 and len(data) > 2, "missing method UNSUBSCRIBE")
+        topic, rest = take(data[2:])
+        require(topic.decode() == METHODS + "#" and not rest, "wrong unsubscribe")
+        finish(child)
+    # Even a graceful close cannot guarantee broker receipt. Restore the old
+    # subscription on a fresh client with only inputs enabled.
+    with lab.run(app, "multi") as child, lab.accept() as peer:
+        peer.connack(resumed=True)
+        while INPUTS not in peer.subscriptions:
+            require(peer.receive() is None, "unexpected publish before input subscription")
+        require(METHODS + "#" not in peer.subscriptions, "opted-out client subscribed")
+        for rid in range(12):
+            call(peer, "echo", rid)
+            reply(peer, rid, 404)
+        peer.input(BODY, {**SOURCE, **PROPERTIES})
+        first = output(peer)
+        peer.input(b"", SOURCE, name="other", mid=8)
+        peer.ack(output(peer, b"", {"empty": ""}))
+        peer.ack(first)
+        finish(child)
+
+
 SCENARIOS = {
+    "method-opt-out": (method_opt_out, "exercise"),
     "methods": (methods, "methods"),
     "method-limits": (method_limits, "exercise"),
     "method-reconnect": (method_reconnect, "exercise"),

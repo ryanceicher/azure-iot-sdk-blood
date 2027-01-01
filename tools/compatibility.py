@@ -25,7 +25,7 @@ INVENTORY = {
     "method": (
         "SetMethodHandlerAsync",
         (458, 471),
-        {"methods", "method-limits", "method-reconnect"},
+        {"methods", "method-limits", "method-reconnect", "method-opt-out"},
     ),
     "default-method": ("SetMethodDefaultHandlerAsync", (484, 497), {"methods"}),
     "status": ("SetConnectionStatusChangesHandler", (505,), {"refused", "restart"}),

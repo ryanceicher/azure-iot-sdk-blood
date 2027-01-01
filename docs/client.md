@@ -205,9 +205,12 @@ application status, independent of the HTTP result seen by a service caller.
   replies after polling. Excess requests receive 429 without closing the
   session. These replies are best effort. Method calls do not use the
   outgoing operation ledger.
+- An opted-out client never subscribes to methods. If the broker restores a
+  previous subscription, stale calls receive a best-effort 404 without a
+  Blood event.
 
 After `make sdk-build`, run
-`python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect`
+`python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect --case method-opt-out`
 to exercise the example and its failure cases using only local fixtures.
 
 ## Twins
