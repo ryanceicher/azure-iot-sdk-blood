@@ -13,6 +13,9 @@ pub enum Error {
     InvalidOutput,
     InvalidProperty,
     InvalidPatch,
+    InvalidMethodPayload,
+    InvalidMethodStatus,
+    MethodExpired,
     TooLarge,
     Backpressure,
     ReopenRequired,
@@ -29,6 +32,9 @@ pub enum Retry { None, ExponentialWithJitter }
 pub struct Options {
     pub receive_inputs: bool = false,
     pub watch_twin: bool = false,
+    pub receive_methods: bool = false,
+    /// Local lifetime of an inbound call. The caller can time out independently.
+    pub method_timeout_seconds: u32 = 30,
     pub max_pending: u64 = 32,
     pub max_pending_bytes: u64 = 1048576,
     pub max_incoming: u64 = 32,
@@ -45,6 +51,7 @@ priv fn settings(options: Options) -> Settings fails { Error } {
        options.max_incoming == 0 || options.max_incoming > 1024 ||
        options.max_pending_bytes == 0 || options.max_pending_bytes > 67108864 ||
        options.max_incoming_bytes == 0 || options.max_incoming_bytes > 67108864 ||
+       options.method_timeout_seconds == 0 || options.method_timeout_seconds > 300 ||
        options.retry_seconds > 4294967295 || options.connect_seconds == 0 ||
        options.connect_seconds > 65535 {
         fail .InvalidOptions
@@ -58,6 +65,7 @@ priv fn settings(options: Options) -> Settings fails { Error } {
         inputs: if options.receive_inputs { 1 } else { 0 },
         watch_twin: if options.watch_twin { 1 } else { 0 },
         connect_seconds: options.connect_seconds,
+        method_seconds: if options.receive_methods { options.method_timeout_seconds } else { 0 },
     }
 }
 

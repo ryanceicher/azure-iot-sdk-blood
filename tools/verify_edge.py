@@ -296,7 +296,112 @@ def twins(lab, app):
         finish(child)
 
 
+METHODS = "$iothub/methods/POST/"
+
+
+def method_session(peer):
+    peer.connack()
+    while METHODS + "#" not in peer.subscriptions:
+        require(peer.receive() is None, "unexpected publication before method subscription")
+    require(INPUTS not in peer.subscriptions, "method-only client subscribed to inputs")
+
+
+def call(peer, name, rid, body=b"{}"):
+    peer.publish(f"{METHODS}{name}/?$rid={rid}", body)
+
+
+def reply(peer, rid, status, body=b"{}"):
+    topic, payload, mid = peer.publication()
+    require(topic == f"$iothub/methods/res/{status}/?$rid={rid}", "wrong method status or ID")
+    require(not mid and payload == body, "wrong method QoS or payload")
+
+
+def methods(lab, app):
+    with lab.run(app) as child, lab.accept() as peer:
+        method_session(peer)
+        for i, (name, payload, status, expected) in enumerate(
+            [
+                ("ping", b"{}", 200, b'{"ready":true}'),
+                ("double", b"42", 200, b"84"),
+                ("double", b"[]", 400, b'{"error":"expected u32"}'),
+                ("unknown", b"{}", 404, b'{"error":"unknown method"}'),
+                ("echo", b"bad", 400, b"{}"),
+                ("echo", b'"\xff"', 400, b"{}"),
+                ("echo", b" " * 131073, 413, b"{}"),
+                ("echo", b'"' + b"x" * 131070 + b'"', 200, None),
+                ("echo", ' {"values":[null, "☀", 12345678901234567890]} '.encode(), 200, None),
+            ]
+        ):
+            rid = f"request-{i}"
+            call(peer, name, rid, payload)
+            reply(peer, rid, status, payload if expected is None else expected)
+        require(child.poll() is None, "method server stopped")
+
+
+def method_limits(lab, app):
+    with lab.run(app, "methods") as child, lab.accept() as peer:
+        method_session(peer)
+        call(peer, "ignore", 0, b'"' + b"x" * 1024 + b'"')
+        reply(peer, 0, 429)
+        call(peer, "hold", 1, b'{"order":1}')
+        peer.ack(output(peer, b"*", {}))
+        call(peer, "reverse", 2, b'{"order":2}')
+        reply(peer, 2, 201, b'{"order":2}')
+        reply(peer, 1, 200, b'{"order":1}')
+        call(peer, "hold", 3)
+        peer.ack(output(peer, b"*", {}))
+        call(peer, "ignore", 4)
+        call(peer, "ignore", 5)
+        reply(peer, 5, 429)
+        # Both held calls expire, in either order.
+        expected = {f"$iothub/methods/res/504/?$rid={i}" for i in (3, 4)}
+        for _ in range(2):
+            topic, payload, mid = peer.publication()
+            require(topic in expected and not mid and payload == b"{}", "missing method expiry")
+            expected.remove(topic)
+        call(peer, "stale", 6)
+        reply(peer, 6, 204, b"null")
+        call(peer, "mix", 7)
+        sent = reported = False
+        while not (sent and reported):
+            topic, body, mid = peer.publication()
+            if mid:
+                peer.ack(mid)
+            if topic == TELEMETRY:
+                require(not sent and body == b"*" and mid, "bad concurrent telemetry")
+                sent = True
+            else:
+                path, rid = topic.split("?$rid=")
+                require(rid.isdecimal() and TWIN_RES + "#" in peer.subscriptions, "bad twin")
+                if path == GET:
+                    peer.publish(TWIN_RES + "200/?$rid=" + rid, b'{"desired":{"$version":1}}')
+                else:
+                    require(path == REPORT and body == b'{"active":true}', "bad concurrent report")
+                    peer.publish(TWIN_RES + "204/?$rid=" + rid, b"")
+                    reported = True
+        reply(peer, 7, 200, b'{"sent":true}')
+        call(peer, "quit", 8)
+        finish(child)
+
+
+def method_reconnect(lab, app):
+    with lab.run(app, "methods") as child:
+        with lab.accept() as peer:
+            method_session(peer)
+            call(peer, "hold", "old")
+            peer.ack(output(peer, b"*", {}))
+        with lab.accept(timeout=12) as peer:
+            method_session(peer)
+            call(peer, "stale", "old")
+            reply(peer, "old", 204, b"null")
+            call(peer, "quit", "end")
+            finish(child)
+
+
 SCENARIOS = {
+    "methods": (methods, "methods"),
+    "method-limits": (method_limits, "exercise"),
+    "method-reconnect": (method_reconnect, "exercise"),
     "environment": (configuration, "filter"),
     "offline": (offline, "exercise"),
     "trust": (lambda lab, app: bad_tls(lab, app, False), "exercise"),
@@ -388,10 +493,11 @@ def verify(binaries, scenarios):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
+    parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
     parser.add_argument("--case", action="append", choices=SCENARIOS)
     args = parser.parse_args()
     verify(
-        {"filter": args.filter, "exercise": args.exercise},
+        {"filter": args.filter, "exercise": args.exercise, "methods": args.methods},
         dict.fromkeys(args.case) if args.case else SCENARIOS,
     )

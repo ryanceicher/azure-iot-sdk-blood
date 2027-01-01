@@ -5,8 +5,9 @@ is unaffiliated with Microsoft. The first development version targets Blood
 0.0.30 on Linux AMD64 and uses the Azure IoT C SDK behind a Blood API.
 
 A single application loop can receive binary messages, send on a named or
-default output, follow connection and delivery events, read a module twin
-and report properties. The client uses the Edge workload socket and MQTT
+default output, follow connection and delivery events, read a module twin,
+report properties and [answer direct methods](examples/methods/main.blood).
+The client uses the Edge workload socket and MQTT
 over TLS/TCP. Applications need no C source.
 
 ## Try the local module
@@ -29,8 +30,10 @@ reconnect and unconfirmed shutdown.
 
 **Evidence boundary.** This is an unreleased SDK with local simulation
 evidence. Input is acknowledged when copied into memory. A peer PUBACK
-does not prove routed delivery or cloud ingestion. Live Edge interoperability,
-direct methods and other transports remain unverified.
+does not prove routed delivery or cloud ingestion. A separate Linux AMD64 VM run on
+Edge Hub 1.6.8 verified incoming direct methods, including out-of-order
+answers, overload and expiry. Outbound invocation and other transports
+are outside this example.
 
 [Use the package](docs/client.md) · [Compatibility](docs/compatibility.md) · [Design](docs/architecture.md) · [All docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

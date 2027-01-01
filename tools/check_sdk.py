@@ -39,7 +39,7 @@ def workspace(exe, env):
         public and "```text\n" + listing + "```" in guide,
         "review dist/azure_iot.sig and update docs/client.md",
     )
-    for name in ("filter", "exercise"):
+    for name in ("filter", "exercise", "methods"):
         blood("build", name + ".main", "--release", "--frozen", "-o", DIST / name)
     require(lock.read_bytes() == original, "workspace lockfile changed")
 
@@ -177,7 +177,14 @@ def main():
         if args.build_only:
             return
         downstream(exe, Path(temp), env)
-        results = verify({"filter": DIST / "consumer", "exercise": DIST / "exercise"}, SCENARIOS)
+        results = verify(
+            {
+                "filter": DIST / "consumer",
+                "exercise": DIST / "exercise",
+                "methods": DIST / "methods",
+            },
+            SCENARIOS,
+        )
         count = compatibility.validate(compatibility.DOCUMENT.read_text(), results)
         print(f"Validated {count} compatibility scenarios against this run")
 

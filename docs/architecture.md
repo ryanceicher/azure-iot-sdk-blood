@@ -43,7 +43,7 @@ OpenSSL. Negative tests change the trust root or certificate IP independently.
 Native build output and upstream licenses stay under `dist/native/`.
 A C compiler builds [one adapter](../lib/native/edge.c) with warnings as errors.
 The adapter and required static archives are combined into
-`libazure_iot_edge_v1.a`. The linker also needs host curl, OpenSSL, UUID and
+`libazure_iot_edge_v2.a`. The linker also needs host curl, OpenSSL, UUID and
 standard system libraries. A fetched package with native C sources could
 not reliably resolve the private SDK headers under Blood 0.0.30's dependency
 rules. Linking a named archive via `LIBRARY_PATH` keeps paths out of
@@ -80,13 +80,26 @@ use this adapter alongside other owners of the same native globals.
   storage still valid. Callbacks triggered by destruction cannot convert an
   uncertain send into success. No durable queue or exactly-once guarantee
   exists.
-- [Inbound method callbacks](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_core_ll.c#L847-L883)
-  require a response before returning through the public module API. A
-  polling application cannot answer later through this interface. The
-  [outbound LL method calls](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L339-L384)
-  block and the serialized timeout is [ignored by Edge](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_edge.c#L42-L46).
-  Defer both directions until request ownership, independent response and
-  connection deadlines, and continued MQTT progress can be demonstrated.
+
+## Deferred method replies
+
+The public [module callback](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_client_core_ll.c#L847-L883)
+requires an answer on the C stack. To keep Blood code out of native callbacks,
+the adapter uses the same [core LL constructor](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothub_module_client_ll.c#L311-L338)
+and its extended inbound callback. This is an **internal, revision-specific**
+C API. No private struct layout is assumed. Recheck the callback, the MQTT
+transport and the [response ownership rules](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L3512-L3545)
+before changing the pin or adding a transport.
+
+The callback copies the name and body and retains the opaque method handle.
+Each request receives a process-unique token. The owner removes the handle
+before responding. The transport consumes it even on publish failure. Expiry,
+disconnect and teardown also consume outstanding handles. A stale queued
+request is dropped before delivery. The receive queue bounds memory used by
+copied requests and a separate count limits retained handles. The local
+deadline is cooperative. MQTT replies are QoS 0 and are never replayed.
+The [outbound LL method calls](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/inc/iothub_module_client_ll.h#L339-L384)
+block and ignore the requested timeout. They are not used for replies.
 
 ## Timing and recovery
 

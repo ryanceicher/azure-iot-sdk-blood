@@ -1,0 +1,36 @@
+namespace azure_iot
+
+priv const MAX_METHOD: u64 = 131072
+
+/// One inbound call. Its opaque reply token belongs to the receiving session.
+pub struct MethodRequest {
+    pub name: str,
+    pub payload: str,
+    priv token: u64,
+}
+
+priv fn validate_payload(payload: str) fails { Error } {
+    if payload.len() > MAX_METHOD { fail .TooLarge }
+    let .Ok(_) = try std.json.Doc.parse(payload) else { fail .InvalidMethodPayload }
+}
+
+priv fn method_request(token: u64, meta: [u8], body: [u8]) -> Option<MethodRequest> {
+    let .Ok(name) = try std.text.from_utf8_slice(meta) else { return .None }
+    if name.len() > 128 || !safe_segment(name, "-._~") { return .None }
+    let .Ok(payload) = try std.text.from_utf8_slice(body) else { return .None }
+    if (try validate_payload(payload)).is_err() { return .None }
+    .Some(MethodRequest { token, name, payload })
+}
+
+/// Answer once on the receiving client. The peer does not acknowledge a method reply.
+/// Validation errors leave the request open. A transport attempt consumes it.
+pub fn ModuleClient.respond(mut client: ModuleClient, request: MethodRequest,
+                            status: i32, payload: str = "null") needs { Edge } fails { Error } {
+    if status < 0 { fail .InvalidMethodStatus }
+    validate_payload(payload)?
+    match Native.respond(client.handle, request.token, status, payload) {
+        0 => {},
+        2 => fail .MethodExpired,
+        _ => fail .NativeFailure,
+    }
+}

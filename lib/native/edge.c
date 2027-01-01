@@ -7,7 +7,7 @@
 #include <azureiot/iothub.h>
 #include <azureiot/iothub_client_options.h>
 #include <azureiot/iothub_client_version.h>
-#include <azureiot/iothub_module_client_ll.h>
+#include <azureiot/iothub_client_core_ll.h>
 #include <azureiot/iothubtransportmqtt.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -16,12 +16,15 @@
 #include <string.h>
 #include <time.h>
 
-enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW };
-enum { MAX_MESSAGE = 256 * 1024, MAX_TWIN = 128 * 1024, MAX_META = 16384, MAX_PROPERTIES = 64 };
+enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW, METHOD };
+enum {
+    MAX_METHOD = 128 * 1024, MAX_MESSAGE = 256 * 1024, MAX_TWIN = 128 * 1024,
+    MAX_META = 16384, MAX_PROPERTIES = 64
+};
 
 typedef struct {
     uint64_t max_pending, max_events, max_bytes, retry_seconds;
-    uint32_t retry, inputs, watch_twin, connect_seconds;
+    uint32_t retry, inputs, watch_twin, connect_seconds, method_seconds;
 } Settings;
 
 typedef struct {
@@ -37,10 +40,20 @@ typedef struct Event {
     unsigned char *data;
 } Event;
 
+// The pinned core LL extended callback transfers an opaque MQTT method handle.
+// Its response operation consumes the handle even when publishing fails.
+typedef struct Method {
+    METHOD_HANDLE handle;
+    uint64_t token, deadline;
+    struct Method *next;
+} Method;
+
 struct Client {
-    IOTHUB_MODULE_CLIENT_LL_HANDLE ll;
+    IOTHUB_CLIENT_CORE_LL_HANDLE ll;
     Settings options;
     Event *head, *tail;
+    Method *methods;
+    size_t method_count;
     size_t count, bytes;
     uint64_t next_connect_step_ns;
     bool connected;
@@ -53,7 +66,7 @@ struct Client {
 // The C SDK's platform and HSM initialization are process-global.
 static atomic_flag active = ATOMIC_FLAG_INIT;
 
-uint32_t biot_abi(void) { return strcmp(IoTHubClient_GetVersionString(), "1.15.0") == 0 ? 1 : 0; }
+uint32_t biot_abi(void) { return strcmp(IoTHubClient_GetVersionString(), "1.15.0") == 0 ? 2 : 0; }
 
 static void enqueue(Event *event) {
     Client *c = event->owner;
@@ -145,6 +158,101 @@ fail:
     return IOTHUBMESSAGE_ABANDONED;
 }
 
+static uint64_t now_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now))
+        return 0;
+    return (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+}
+
+static Method **find_method(Client *c, uint64_t token) {
+    Method **p = &c->methods;
+    while (*p && (*p)->token != token)
+        p = &(*p)->next;
+    return p;
+}
+
+static METHOD_HANDLE take_method(Client *c, Method **p) {
+    Method *m = *p;
+    METHOD_HANDLE handle = m->handle;
+    *p = m->next;
+    c->method_count--;
+    free(m);
+    return handle;
+}
+
+static int reject_method(Client *c, METHOD_HANDLE handle, int status) {
+    return IoTHubClientCore_LL_DeviceMethodResponse(c->ll, handle, (const unsigned char *)"{}",
+                                                   2, status);
+}
+
+static void end_methods(Client *c, bool all) {
+    if (!c->methods)
+        return;
+    uint64_t now = now_ns();
+    Method **p = &c->methods;
+    while (*p) {
+        if (all || !now || now >= (*p)->deadline) {
+            // Best effort only. Always release before destroying the transport.
+            reject_method(c, take_method(c, p), all ? 503 : 504);
+            // Publishing may itself report disconnection and clear the list.
+            p = &c->methods;
+        } else {
+            p = &(*p)->next;
+        }
+    }
+}
+
+static int method(const char *name, const unsigned char *data, size_t size,
+                  METHOD_HANDLE handle, void *context) {
+    // One active owner, never reuse a token even after closing and reopening.
+    static uint64_t next_token = 1;
+    Client *c = context;
+    uint64_t now = now_ns();
+    if (c->closing || c->overflow || !c->connected || !now || !next_token)
+        return reject_method(c, handle, 503);
+    size_t length = name ? strnlen(name, 129) : 0;
+    if (!length || length > 128 || (size && !data))
+        return reject_method(c, handle, 400);
+    if (size > MAX_METHOD)
+        return reject_method(c, handle, 413);
+    // A method has its own rejection path. Do not latch input overflow.
+    if (c->method_count >= c->options.max_events || c->count >= c->options.max_events ||
+        size + length > c->options.max_bytes - c->bytes)
+        return reject_method(c, handle, 429);
+    Method *m = malloc(sizeof(*m));
+    if (!m)
+        return reject_method(c, handle, 503);
+    Event *event = incoming(c, METHOD, size, length);
+    if (!event) {
+        free(m);
+        return reject_method(c, handle, 503);
+    }
+    if (size)
+        memcpy(event->data, data, size);
+    memcpy(event->data + size, name, length);
+    *m = (Method){handle, next_token++, now + c->options.method_seconds * 1000000000ULL,
+                  c->methods};
+    event->info.id = m->token;
+    c->methods = m;
+    c->method_count++;
+    enqueue(event);
+    return 0;
+}
+
+int32_t biot_respond(Client *c, uint64_t token, int32_t status, const unsigned char *data,
+                     size_t size) {
+    end_methods(c, false);
+    Method **p = find_method(c, token);
+    if (!*p)
+        return 2;
+    if (status < 0 || !data || !size || size > MAX_METHOD)
+        return 1;
+    METHOD_HANDLE handle = take_method(c, p);
+    return IoTHubClientCore_LL_DeviceMethodResponse(c->ll, handle, data, size, status) !=
+           IOTHUB_CLIENT_OK;
+}
+
 static void changed(IOTHUB_CLIENT_CONNECTION_STATUS state,
                     IOTHUB_CLIENT_CONNECTION_STATUS_REASON reason, void *context) {
     Client *c = context;
@@ -152,6 +260,8 @@ static void changed(IOTHUB_CLIENT_CONNECTION_STATUS state,
     if (connected != c->connected)
         c->next_connect_step_ns = 0;
     c->connected = connected;
+    if (!connected)
+        end_methods(c, true);
     Event *event = incoming(c, connected ? CONNECTED : DISCONNECTED, 0, 0);
     if (event) {
         event->info.status = (int32_t)reason;
@@ -212,7 +322,7 @@ static void release_front(Client *c) {
     if (!c->head)
         c->tail = NULL;
     free(event->data);
-    if (event->info.id) {
+    if (event->info.id && event->info.kind != METHOD) {
         *event = (Event){0};
     } else {
         c->count--;
@@ -225,8 +335,9 @@ void biot_close(Client *c) {
     // Destroy may synchronously invoke every outstanding callback. Keep the
     // slots alive and distinguish teardown from actual peer responses.
     c->closing = true;
+    end_methods(c, true);
     if (c->ll)
-        IoTHubModuleClient_LL_Destroy(c->ll);
+        IoTHubClientCore_LL_Destroy(c->ll);
     while (c->head)
         release_front(c);
     IoTHub_Deinit();
@@ -272,7 +383,7 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
         return NULL;
     }
     c->options = *options;
-    c->ll = IoTHubModuleClient_LL_CreateFromEnvironment(MQTT_Protocol);
+    c->ll = IoTHubClientCore_LL_CreateFromEnvironment(MQTT_Protocol);
     if (!c->ll) {
         *error = 4;
         biot_close(c);
@@ -283,12 +394,14 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
     IOTHUB_CLIENT_RETRY_POLICY retry = options->retry
                                            ? IOTHUB_CLIENT_RETRY_EXPONENTIAL_BACKOFF_WITH_JITTER
                                            : IOTHUB_CLIENT_RETRY_NONE;
-    if (IoTHubModuleClient_LL_SetOption(c->ll, OPTION_AUTO_URL_ENCODE_DECODE, &encode) ||
-        IoTHubModuleClient_LL_SetOption(c->ll, OPTION_CONNECTION_TIMEOUT, &timeout) ||
-        IoTHubModuleClient_LL_SetRetryPolicy(c->ll, retry, options->retry_seconds) ||
-        IoTHubModuleClient_LL_SetConnectionStatusCallback(c->ll, changed, c) ||
-        (options->inputs && IoTHubModuleClient_LL_SetMessageCallback(c->ll, input, c)) ||
-        (options->watch_twin && IoTHubModuleClient_LL_SetModuleTwinCallback(c->ll, twin, c))) {
+    if (IoTHubClientCore_LL_SetOption(c->ll, OPTION_AUTO_URL_ENCODE_DECODE, &encode) ||
+        IoTHubClientCore_LL_SetOption(c->ll, OPTION_CONNECTION_TIMEOUT, &timeout) ||
+        IoTHubClientCore_LL_SetRetryPolicy(c->ll, retry, options->retry_seconds) ||
+        IoTHubClientCore_LL_SetConnectionStatusCallback(c->ll, changed, c) ||
+        (options->method_seconds &&
+         IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, method, c)) ||
+        (options->inputs && IoTHubClientCore_LL_SetInputMessageCallback(c->ll, NULL, input, c)) ||
+        (options->watch_twin && IoTHubClientCore_LL_SetDeviceTwinCallback(c->ll, twin, c))) {
         biot_close(c);
         return NULL;
     }
@@ -301,19 +414,23 @@ int32_t biot_work(Client *c) {
     // A failed sign happens before the LL retry policy starts. Without a
     // floor every poll can make another synchronous workload request.
     if (!c->connected) {
-        struct timespec now;
-        if (clock_gettime(CLOCK_MONOTONIC, &now))
+        uint64_t ns = now_ns();
+        if (!ns)
             return 2;
-        uint64_t ns = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
         if (ns < c->next_connect_step_ns)
             return 0;
         c->next_connect_step_ns = ns + 100000000; // 100 ms, no sleep
     }
-    IoTHubModuleClient_LL_DoWork(c->ll);
+    IoTHubClientCore_LL_DoWork(c->ll);
     return c->overflow ? 1 : 0;
 }
 
 void biot_peek(Client *c, Header *out) {
+    end_methods(c, false);
+    // Expiry or a disconnect can invalidate a request before it reaches Blood.
+    while (c->head && c->head->info.kind == METHOD &&
+           !*find_method(c, c->head->info.id))
+        release_front(c);
     *out = c->head ? c->head->info : (Header){0};
     if (!c->head && c->overflow && !c->notified)
         out->kind = OVERFLOW;
@@ -361,7 +478,7 @@ int32_t biot_get_twin(Client *c, uint64_t id) {
     Event *slot = reserve(c, FULL, id);
     if (!slot)
         return 2;
-    return submitted(slot, IoTHubModuleClient_LL_GetTwinAsync(c->ll, got_twin, slot));
+    return submitted(slot, IoTHubClientCore_LL_GetTwinAsync(c->ll, got_twin, slot));
 }
 
 int32_t biot_report(Client *c, uint64_t id, const unsigned char *data, size_t size) {
@@ -369,7 +486,7 @@ int32_t biot_report(Client *c, uint64_t id, const unsigned char *data, size_t si
     if (!slot)
         return 2;
     return submitted(slot,
-                     IoTHubModuleClient_LL_SendReportedState(c->ll, data, size, reported, slot));
+                     IoTHubClientCore_LL_SendReportedState(c->ll, data, size, reported, slot));
 }
 
 static const char *field(const unsigned char **cursor, const unsigned char *end) {
@@ -419,11 +536,11 @@ int32_t biot_send(Client *c, uint64_t id, const unsigned char *body, size_t size
         if (!slot)
             result = 2;
         else if (*output)
-            result = submitted(slot, IoTHubModuleClient_LL_SendEventToOutputAsync(
+            result = submitted(slot, IoTHubClientCore_LL_SendEventToOutputAsync(
                                          c->ll, message, output, delivered, slot));
         else
             result = submitted(
-                slot, IoTHubModuleClient_LL_SendEventAsync(c->ll, message, delivered, slot));
+                slot, IoTHubClientCore_LL_SendEventAsync(c->ll, message, delivered, slot));
     }
     IoTHubMessage_Destroy(message);
     return result;
