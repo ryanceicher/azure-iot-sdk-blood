@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 
 PUBLIC_URL = "https://github.com/ryanceicher/azure-iot-sdk-blood.git"
+# The installer pins the complete manifest in the standalone checker. This
+# detects accidental drift even when two fields were edited consistently.
+MANIFEST_DIGEST = ""
 ABI = 3
 ARCHIVE = f"libazure_iot_edge_v{ABI}.a"
 TARGET = "x86_64-unknown-linux-gnu"
@@ -51,11 +54,14 @@ def verify(prefix, revision, *, lock=None, url=PUBLIC_URL):
     check_target()
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("supply the full 40-character source revision")
-    info = json.loads((prefix / "adapter.json").read_text())
+    manifest = prefix / "adapter.json"
+    info = json.loads(manifest.read_text())
     if not isinstance(info, dict) or info.get("revision") != revision:
         raise ValueError("adapter revision mismatch")
     if info.get("abi") != ABI or info.get("target") != TARGET:
         raise ValueError("adapter ABI or target mismatch")
+    if MANIFEST_DIGEST and digest(manifest) != MANIFEST_DIGEST:
+        raise ValueError("installed manifest differs from the expected build pins")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(info.get("version"))):
         raise ValueError("missing adapter package version")
     if not re.fullmatch("[0-9a-f]{40}", str(info.get("azure_c_revision"))):

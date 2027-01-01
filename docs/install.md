@@ -76,10 +76,13 @@ generated `package.lock` in the current directory.
 
 ```sh
 set -eu
+mv "$work/sdk" "$work/sdk-aside"
+cp package.lock "$work/before.lock"
 "$blood" pkg fetch --offline
 LIBRARY_PATH=$(python3 -I -B "$prefix/check_adapter.py" --rev "$rev")
 export LIBRARY_PATH
 "$blood" build --release --frozen -o "$work/filter-offline"
+cmp "$work/before.lock" package.lock
 ```
 
 - **Missing library or link failure.** Verify the prefix and the checker

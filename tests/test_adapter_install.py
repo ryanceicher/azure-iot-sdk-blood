@@ -1,6 +1,7 @@
 """Use synthetic local prefixes and canonical Blood lock entries without network access."""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,9 +103,27 @@ class InstalledAdapterTests(unittest.TestCase):
         shadow.unlink()
         self.assertEqual(self.verify(), self.info)
 
+    def test_standalone_checker_pins_complete_metadata(self):
+        path = self.prefix / "check_adapter.py"
+        path.write_text(installer.checker(self.prefix))
+        command = [sys.executable, "-I", "-B", path, "--rev", self.revision, "--lock", self.lock]
+        for fields in [
+            {"blood": "0.0.29"},
+            {"native_build": native.REVISION + " linux-amd64 obsolete"},
+            {"azure_c_revision": "b" * 40, "native_build": "b" * 40 + " linux-amd64 test"},
+        ]:
+            self.manifest.write_text(json.dumps({**self.info, **fields}))
+            result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("expected build pins", result.stderr)
+            self.assertEqual(result.stdout, "")
+        self.manifest.write_text(json.dumps(self.info))
+        result = subprocess.check_output(command, text=True, timeout=5)
+        self.assertEqual(result.strip(), str(self.archive.parent))
+
     def test_repeat_install_verifies_without_replacing_existing_files(self):
         path = self.prefix / "check_adapter.py"
-        path.write_bytes(Path(check.__file__).read_bytes())
+        path.write_text(installer.checker(self.prefix))
         with patch.object(installer, "identity", return_value=self.info):
             installer.install(self.prefix, self.revision)
             path.write_text("stale")

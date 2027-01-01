@@ -101,6 +101,14 @@ def probe(archive, work):
         raise ValueError("the freshly linked adapter failed its ABI and C SDK version probe")
 
 
+def checker(prefix):
+    template = (ROOT / "tools/check_adapter.py").read_text()
+    marker = 'MANIFEST_DIGEST = ""'
+    if template.count(marker) != 1:
+        raise ValueError("invalid adapter checker template")
+    return template.replace(marker, f'MANIFEST_DIGEST = "{digest(prefix / "adapter.json")}"')
+
+
 def install(prefix, revision):
     info = identity(revision)
     if prefix.resolve().is_relative_to(ROOT):
@@ -109,9 +117,9 @@ def install(prefix, revision):
         raise ValueError("choose a dedicated, non-symlink prefix usable in LIBRARY_PATH")
     if prefix.exists():
         installed = verify(prefix, revision)
-        if any(installed.get(key) != value for key, value in info.items()) or digest(
+        if any(installed.get(key) != value for key, value in info.items()) or (
             prefix / "check_adapter.py"
-        ) != digest(ROOT / "tools/check_adapter.py"):
+        ).read_text() != checker(prefix):
             raise ValueError("stale adapter metadata or checker")
         return
     prerequisites()
@@ -133,9 +141,9 @@ def install(prefix, revision):
         probe(archive, build)
         shutil.copytree(build / "dist/native/sdk/licenses", stage / "licenses/azure-sdk-c")
         shutil.copyfile(build / "LICENSE", stage / "licenses/LICENSE")
-        shutil.copyfile(build / "tools/check_adapter.py", stage / "check_adapter.py")
         info["archive_sha256"] = digest(archive)
         (stage / "adapter.json").write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
+        (stage / "check_adapter.py").write_text(checker(stage))
         verify(stage, revision)
         stage.rename(prefix)
 
