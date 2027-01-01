@@ -34,6 +34,35 @@ class ToolchainTests(unittest.TestCase):
             tool.install(self.root, tool.pin())
         self.assertEqual(binary.read_bytes(), b"wrong compiler")
 
+    def test_version_probe_ignores_inherited_toolchain_selection(self):
+        version = tool.pin()
+        release = self.root / ".blood/toolchains" / f"v{version}"
+        release.mkdir(parents=True)
+        exe = release / "blood"
+        exe.write_text(
+            "#!/bin/sh\n"
+            'test "$1" = --version || exit 1\n'
+            'test "$BLOOD_TOOLCHAIN" = local || exit 2\n'
+            'test -z "$BLOOD_TOOLCHAIN_REPO" || exit 3\n'
+            f"echo 'blood {version} (probe)'\n"
+        )
+        exe.chmod(0o755)
+        with (
+            patch.dict(
+                os.environ,
+                HOME=str(self.root),
+                BLOOD_TOOLCHAIN="0.0.29",
+                BLOOD_TOOLCHAIN_REPO="example/other",
+            ),
+            patch("sys.argv", [str(SCRIPT), "doctor"]),
+            patch.object(tool, "verify_release") as verify,
+            patch.object(tool, "LOCAL_SKILL", self.root / "absent"),
+            patch.object(tool, "llvm"),
+            patch("builtins.print"),
+        ):
+            tool.main()
+            verify.assert_called_once_with(release, version)
+
     def test_skill_fallback_and_refusal_to_replace_drift(self):
         source = self.root / "share/skill"
         source.mkdir(parents=True)

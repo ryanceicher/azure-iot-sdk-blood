@@ -24,8 +24,12 @@ It leaves the global default and shell configuration alone. If the contents
 differ, investigate and move the old directory aside before reinstalling.
 
 Use the Blood launcher if you have it. Otherwise invoke the compiler directly
-at `~/.blood/toolchains/v0.0.30/blood`. The Make targets use the verified
-installation directly. On Ubuntu 24.04 install `clang-18` and `lld-18`.
+at `~/.blood/toolchains/v0.0.30/blood`. Unset any `BLOOD_TOOLCHAIN` override
+before using the launcher. The Make targets read the workspace pin, verify the
+corresponding release and set `BLOOD_TOOLCHAIN=local` for its subprocesses so
+even the version probe stays on that release.
+
+On Ubuntu 24.04 install `clang-18` and `lld-18`.
 The doctor reports the actual paths. Set `BLOOD_CC` to an absolute Clang path
 to select another installed pair. Use matching major versions with `ld.lld`
 beside the resolved Clang executable. Avoid Clang 23.1.0–23.1.6 due to the

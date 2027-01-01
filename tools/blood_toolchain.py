@@ -17,6 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SKILL = ROOT / ".agents/skills/blood"
+# Even a compiler selected by absolute path can delegate to another installation.
+# Start with an explicit environment for every invocation of the verified release.
+COMPILER_ENV = {"BLOOD_TOOLCHAIN": "local", "BLOOD_TOOLCHAIN_AUTO": "0"}
 # The release digest covers the download. The tree digest verifies an existing
 # installation, including the compiler, standard store, guides and packaged skill.
 ARCHIVE = "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
@@ -177,6 +180,7 @@ def smoke(exe, cc):
         project = work / "demo"
         binary = work / "app"
         env = {
+            **COMPILER_ENV,
             "HOME": temp,
             "PATH": str(cc.parent) + os.pathsep + os.environ["PATH"],
             "BLOOD_CC": str(cc),
@@ -234,7 +238,7 @@ def main():
         if operation == "sync":
             return
         exe = root / "blood"
-        found = run([exe, "--version"], cwd=ROOT)
+        found = run([exe, "--version"], cwd=ROOT, env={**COMPILER_ENV, "BLOOD_OFFLINE": "1"})
         if not found.startswith(f"blood {version} "):
             raise ValueError("compiler version differs from the workspace pin")
         print(f"{found.strip()} at {exe}")
