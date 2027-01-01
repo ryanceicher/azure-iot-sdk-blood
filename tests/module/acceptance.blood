@@ -1,0 +1,93 @@
+namespace exercise
+
+// Test-only single-flight relay. The supervisor waits for a confirmed twin
+// report and all target subscriptions before issuing the next method.
+priv fn relay_target(mut c: azure_iot.ModuleClient, request: azure_iot.MethodRequest) -> azure_iot.OperationId
+    needs { azure_iot.Edge } fails { azure_iot.Error } {
+    let opts = azure_iot.InvokeOptions {
+        connect_seconds: 0, response_seconds: 5,
+        deadline_seconds: if request.name == "timeout" { 1 } else { 9 },
+    }
+    let module = azure_iot.MethodTarget.Module { device: "board", module: "probe" }
+    let leaf = azure_iot.MethodTarget.Device { device: "leaf" }
+    let id = match request.name {
+        "module" => c.invoke(module, "ping", "{}", opts)?,
+        "application" => c.invoke(module, "unknown", "{}", opts)?,
+        "device" => c.invoke(leaf, "ping", "{}", opts)?,
+        "timeout" => c.invoke(leaf, "slow", "{}", opts)?,
+        "unavailable" => c.invoke(.Module { device: "board", module: "absent" }, "ping", "{}", opts)?,
+        _ => fail .InvalidMethodName,
+    }
+    assert id.number() > 0 && c.pending() == 1
+    id
+}
+
+priv fn acceptance() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let c = azure_iot.from_environment(azure_iot.Options {
+        receive_methods: true, watch_twin: true, method_timeout_seconds: 15, max_pending: 1,
+    })?
+    defer azure_iot.close_quiet(move c)
+    let held: Option<azure_iot.MethodRequest> = .None
+    let outstanding: Option<azure_iot.OperationId> = .None
+    let report: Option<azure_iot.OperationId> = .None
+    let sessions: u64 = 0
+    let ready = false
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected => sessions += 1,
+            .Disconnected { .. } => { ready = false },
+            .Twin { update, .. } => {
+                let .Ok(doc) = try std.json.Doc.parse(update.json) else { return false }
+                let .Some(desired) = doc.root().get("desired") else { return false }
+                let .Some(value) = desired.get("sample") else { return false }
+                let .Some(sample) = value.as_u64() else { return false }
+                if sample != 42 && sample != 43 { return false }
+                if report.is_none() && !ready {
+                    report = .Some(c.report("{\"observed\":$sample}")?)
+                }
+            },
+            .Reported { id, status } => {
+                if report != .Some(id) || status < 200 || status >= 300 { return false }
+                report = .None
+                ready = true
+            },
+            .Method { request } => {
+                if !ready || held.is_some() { c.respond(request, 503)? }
+                else if request.name == "ready" { c.respond(request, 200, "$sessions")? }
+                else {
+                    outstanding = .Some(relay_target(mut c, request)?)
+                    held = .Some(move request)
+                }
+            },
+            .MethodResult { id, status, payload } => {
+                assert outstanding == .Some(id) && c.pending() == 0 && c.pending_bytes() == 0
+                let .Some(request) = held else { return false }
+                if request.name == "module" || request.name == "device" {
+                    let .Ok(doc) = try std.json.Doc.parse(payload) else { return false }
+                    let field = if request.name == "module" { "ready" } else { "leaf" }
+                    let .Some(value) = doc.root().get(field) else { return false }
+                    if value.as_bool() != .Some(true) { return false }
+                }
+                c.respond(request, 200, "{\"method\":$status}")?
+                held = .None
+            },
+            .MethodFailed { id, reason } => {
+                assert outstanding == .Some(id) && c.pending() == 0 && c.pending_bytes() == 0
+                let .Some(request) = held else { return false }
+                match reason {
+                    .Gateway { status } => c.respond(request, 200, "{\"gateway\":$status}")?,
+                    .TimedOut => c.respond(request, 200, r#"{"deadline":true}"#)?,
+                    _ => return false,
+                }
+                held = .None
+            },
+            _ => return false,
+        }
+    }
+    false
+}
