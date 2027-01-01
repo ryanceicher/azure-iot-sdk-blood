@@ -108,7 +108,9 @@ pinned source. Only that layer can inspect CONNACK's session-present bit.
 On a fresh session it schedules the existing input, twin reply, desired
 patch and method filters and waits for a new twin response SUBACK before
 sending pending reads. A resumed session retains the broker's filters and
-any already scheduled work. No callback registration is toggled. The patch
+any already scheduled work. If a second timeout interrupts the replacement
+SUBSCRIBE before SUBACK, the transport retries those active filters even
+on a retained session. Session presence alone cannot confirm installation. No callback registration is toggled. The patch
 digest is part of the local build stamp. Move an old `dist/native/sdk`
 aside and run `make setup-native` again when the stamp changes. Recheck
 this patch on a pin update and remove it when upstream covers both paths.

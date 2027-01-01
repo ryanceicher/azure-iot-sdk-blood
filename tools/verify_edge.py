@@ -182,9 +182,9 @@ def no_retry(lab, app):
         finish(child, timeout=10)
 
 
-def retransmission(peer, mid):
+def retransmission(peer, mid, body=b"\x00*\xff"):
     peer.sock.settimeout(75)
-    resent = output(peer, b"\x00*\xff", {}, duplicate=True)
+    resent = output(peer, body, {}, duplicate=True)
     require(resent == mid, "retransmission changed packet ID")
 
 
@@ -196,10 +196,33 @@ def send_timeout(lab, app):
         finish(child, timeout=80)
 
 
-def subscription_recovery(lab, app, *, drop=False, resumed=False):
-    # The ordinary-drop control opts out of methods. Both real timeouts
-    # retain the same client and all four topic filters across the disconnect.
-    mode = "subscription-reconnect" if drop else "timeout-resumed" if resumed else "method-timeout"
+def interrupted_subscribe(lab, expected, second):
+    # Let the later send expire while the replacement SUBACK is outstanding.
+    # The next CONNACK retains a session without confirmed subscriptions.
+    with lab.accept(timeout=12) as partial:
+        partial.connack()
+        op, data = partial.packet()
+        require(op == 130, "missing replacement SUBSCRIBE")
+        partial.subscribe(data, acknowledge=False)
+        require(partial.subscriptions == expected, "incomplete replacement filters")
+        partial.sock.settimeout(15)
+        try:
+            while True:
+                item = partial.receive()
+                if item is not None:
+                    require(
+                        item == (TELEMETRY, b"later", second)
+                        and partial.stats["publications"][-1]["dup"],
+                        "unexpected work before the second timeout",
+                    )
+        except (EOFError, ConnectionResetError):
+            pass
+
+
+def subscription_recovery(lab, app, mode):
+    drop = mode == "subscription-reconnect"
+    resumed = mode == "timeout-resumed"
+    interrupted = mode == "timeout-interrupted"
     expected = {INPUTS, TWIN_RES + "#", DESIRED + "#"}
     if not drop:
         expected.add(METHODS + "#")
@@ -217,7 +240,13 @@ def subscription_recovery(lab, app, *, drop=False, resumed=False):
                     require(peer.receive() is None, "unexpected send before drop")
                 require(peer.acks == [6], "control input not acknowledged")
             else:
+                if interrupted:
+                    peer.sock.settimeout(12)
+                    second = output(peer, b"later", {})
+                    require(second != first, "duplicate send identifier")
                 retransmission(peer, first)
+                if interrupted:
+                    retransmission(peer, second, b"later")
                 # Wait for the client's real timeout before closing this socket.
                 try:
                     while True:
@@ -225,10 +254,12 @@ def subscription_recovery(lab, app, *, drop=False, resumed=False):
                 except (EOFError, ConnectionResetError):
                     pass
             require(peer.stats["subscription_filters"] == len(expected), "repeated initial filter")
+        if interrupted:
+            interrupted_subscribe(lab, expected, second)
         with lab.accept(timeout=12) as fresh:
             if resumed:
                 fresh.subscriptions.update(expected)
-            fresh.connack(resumed=resumed)
+            fresh.connack(resumed=resumed or interrupted)
             sent = read = False
             while not (sent and read):
                 topic, body, mid = fresh.publication()
@@ -615,12 +646,15 @@ SCENARIOS = {
     "invoke-close": (invoke_close, "exercise"),
     "invoke-paused": (invoke_paused, "exercise"),
     "method-opt-out": (method_opt_out, "exercise"),
-    "method-timeout": (subscription_recovery, "exercise"),
-    "subscription-reconnect": (
-        lambda lab, app: subscription_recovery(lab, app, drop=True),
-        "exercise",
-    ),
-    "timeout-resumed": (lambda lab, app: subscription_recovery(lab, app, resumed=True), "exercise"),
+    **{
+        mode: (lambda lab, app, mode=mode: subscription_recovery(lab, app, mode), "exercise")
+        for mode in (
+            "method-timeout",
+            "subscription-reconnect",
+            "timeout-resumed",
+            "timeout-interrupted",
+        )
+    },
     "methods": (methods, "methods"),
     "method-limits": (method_limits, "exercise"),
     "method-reconnect": (method_reconnect, "exercise"),
@@ -683,6 +717,7 @@ def verify(binaries, scenarios):
                 "timeout": 155,
                 "method-timeout": 155,
                 "timeout-resumed": 155,
+                "timeout-interrupted": 165,
             }.get(name, 30)
             result = results[name] = {
                 "evidence": "simulated",

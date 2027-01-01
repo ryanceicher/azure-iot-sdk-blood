@@ -294,7 +294,8 @@ priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
     if mode == "offline" { return offline()? }
     if mode == "methods" { return methods()? }
-    let recovery = mode == "method-timeout" || mode == "timeout-resumed"
+    let recovery = mode == "method-timeout" || mode == "timeout-resumed" ||
+                   mode == "timeout-interrupted"
     let opts = azure_iot.Options {
         receive_inputs: mode != "twins" && mode != "timeout" &&
                         mode != "on-demand",
@@ -311,7 +312,7 @@ priv fn run(mode: str) -> bool
         "lost" | "stall" => stalled(mut client, mode)?,
         "overflow" => overload(mut client)?,
         "timeout" => send_timeout(mut client)?,
-        "method-timeout" | "timeout-resumed" | "subscription-reconnect" =>
+        "method-timeout" | "timeout-resumed" | "timeout-interrupted" | "subscription-reconnect" =>
             subscription_recovery(mut client, mode)?,
         "no-retry" => no_retry(mut client)?,
         "on-demand" => on_demand(mut client)?,

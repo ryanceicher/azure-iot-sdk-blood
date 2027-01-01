@@ -7,7 +7,12 @@ priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
     let drop = mode == "subscription-reconnect"
     let timer = std.time.Timer.start()
     let sessions: u64 = 0
-    let disconnected = false
+    let interrupted = mode == "timeout-interrupted"
+    let last_session: u64 = if interrupted { 3 } else { 2 }
+    let disconnects: u64 = 0
+    let second: Option<azure_iot.OperationId> = .None
+    let second_done = false
+    let started: u64 = 0
     let original: Option<azure_iot.OperationId> = .None
     let sent: Option<azure_iot.OperationId> = .None
     let read: Option<azure_iot.OperationId> = .None
@@ -18,7 +23,10 @@ priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
     let patch = false
     let ping = false
     let input: Vec<u8> = []
-    while timer.elapsed_ms() < 145000 {
+    while timer.elapsed_ms() < 155000 {
+        if interrupted && original.is_some() && second.is_none() && timer.elapsed_ms() - started >= 5000 {
+            second = .Some(c.send(azure_iot.Message { body: std.bytes.of_str("later") })?)
+        }
         let .Some(event) = c.poll()? else {
             std.time.sleep(std.time.millis(5))
             continue
@@ -26,21 +34,24 @@ priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
         match move event {
             .Connected => {
                 sessions += 1
-                if sessions == 2 {
-                    assert disconnected && first_done
+                assert sessions == disconnects + 1 && sessions <= last_session
+                if sessions == last_session {
+                    assert first_done && (!interrupted || second_done)
                     sent = .Some(c.send(azure_iot.Message { body: std.bytes.of_str("recovered") })?)
                     if mode == "timeout-resumed" { read = .Some(c.get_twin()?) }
-                } else { assert sessions == 1 }
+                }
             },
             .Disconnected { reason } => {
-                assert sessions == 1 && first_done && !disconnected
+                assert sessions == disconnects + 1 && first_done && sessions < last_session
+                if sessions == 2 { assert second_done }
                 assert drop || reason == .CommunicationError
-                disconnected = true
+                disconnects += 1
             },
             .Twin { id, update } => {
                 if sessions == 1 {
                     assert original.is_none() && id.is_none()
                     assert update.sequence == .Snapshot && update.version == 1
+                    started = timer.elapsed_ms()
                     original = .Some(c.send(azure_iot.Message { body: [0, 42, 255] })?)
                 } else if update.kind == .Full {
                     assert !snapshot && id == read
@@ -54,9 +65,18 @@ priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
             },
             .Delivery { id, outcome } => {
                 if original == .Some(id) {
-                    assert !first_done && c.pending() == 0 && c.pending_bytes() == 0
+                    assert !first_done
+                    if interrupted {
+                        assert c.pending() == 1 && c.pending_bytes() == 10
+                    } else {
+                        assert c.pending() == 0 && c.pending_bytes() == 0
+                    }
                     assert outcome == (if drop { .Acknowledged } else { .TimedOut })
                     first_done = true
+                } else if second == .Some(id) {
+                    assert sessions == 2 && !second_done && outcome == .TimedOut
+                    assert c.pending() == 0 && c.pending_bytes() == 0
+                    second_done = true
                 } else if sent == .Some(id) {
                     assert !delivered && outcome == .Acknowledged
                     delivered = true
@@ -75,7 +95,7 @@ priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
                 }
             },
             .Method { request } => {
-                assert !drop && sessions == 2 && !ping && request.name == "ping"
+                assert !drop && sessions == last_session && !ping && request.name == "ping"
                 c.respond(request, 200)?
                 ping = true
             },

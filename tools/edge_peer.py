@@ -267,7 +267,7 @@ class Peer:
         self.stats["session_present"] = resumed
         self.sock.sendall(bytes([32, 2, int(resumed), status]))
 
-    def subscribe(self, data):
+    def subscribe(self, data, *, acknowledge=True):
         require(len(data) > 2, "empty subscription")
         rest = data[2:]
         qos = bytearray()
@@ -278,7 +278,8 @@ class Peer:
             self.subscriptions.add(name.decode())
             qos.append(rest[0])
             rest = rest[1:]
-        self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
+        if acknowledge:
+            self.sock.sendall(b"\x90" + remaining(len(qos) + 2) + data[:2] + qos)
 
     def publish(self, topic, body, mid=0):
         raw = topic.encode()

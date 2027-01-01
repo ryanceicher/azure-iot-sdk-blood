@@ -24,7 +24,7 @@ metadata, application properties and the output name, then acknowledges the
 publication. A successful module exits only after its delivery event.
 
 Use `make sdk-check` to run the complete suite including a fresh Git
-consumer. Allow about eight minutes for the reconnect and timeout scenarios.
+consumer. Allow about ten minutes for the reconnect and timeout scenarios.
 The harness removes its temporary socket, certificate and child processes.
 It keeps a redacted JSON file per run under `dist/verification/`. Check the
 printed file's revision, dirty flag, binary hashes, timeouts, elapsed times,
