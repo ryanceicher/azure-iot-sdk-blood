@@ -35,6 +35,9 @@ test "path segments cannot inject workload paths or MQTT wildcards" {
     assert valid_env("IOTEDGE_WORKLOADURI", "unix:///tmp/edge.sock")
     assert !valid_env("IOTEDGE_WORKLOADURI", "unix:///")
     assert !valid_env("IOTEDGE_WORKLOADURI", "unix:///run/sock?x")
+    for suffix in ["\x00", "\r", "\n", "\t", "\x7f"] {
+        assert !valid_env("IOTEDGE_WORKLOADURI", "unix:///run/sock$suffix")
+    }
     assert !valid_env("IOTEDGE_WORKLOADURI", "http://localhost")
     assert !valid_env("IOTEDGE_AUTHSCHEME", "X509")
     assert valid_env("IOTEDGE_GATEWAYHOSTNAME", "edge_gateway")

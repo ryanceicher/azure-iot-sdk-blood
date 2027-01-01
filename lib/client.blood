@@ -33,17 +33,18 @@ pub fn from_environment(options: Options = Options {}) -> ModuleClient
 priv struct Ledger {
     limit: u64,
     byte_limit: u64,
+    overflowed: bool = false,
     bytes: u64 = 0,
     next: u64 = 1,
     entries: Vec<Pending> = [],
 }
 
 priv fn prepare(ledger: Ledger, op: Operation, bytes: u64) -> Pending fails { Error } {
+    if ledger.overflowed || ledger.next == std.u64.MAX { fail .ReopenRequired }
     if bytes > ledger.byte_limit { fail .TooLarge }
     if ledger.entries.len() >= ledger.limit || bytes > ledger.byte_limit - ledger.bytes {
         fail .Backpressure
     }
-    if ledger.next == std.u64.MAX { fail .ReopenRequired }
     Pending { id: OperationId { value: ledger.next }, operation: op, bytes }
 }
 
@@ -162,9 +163,12 @@ priv fn next_event(mut client: ModuleClient) -> Option<Event> needs { Edge } fai
 /// requests inside a step are synchronous and can block.
 pub fn ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error } {
     if next_event(mut client)? is .Some(event) { return .Some(event) }
+    if client.ledger.overflowed { fail .ReopenRequired }
     let result = Native.work(client.handle)
-    if result == 1 { fail .ReopenRequired }
-    if result != 0 { fail .NativeFailure }
+    // Keep draining queued results, but refuse submissions immediately even
+    // when the pending budget would otherwise suggest retrying later.
+    if result == 1 { client.ledger.overflowed = true }
+    else if result != 0 { fail .NativeFailure }
     next_event(mut client)?
 }
 

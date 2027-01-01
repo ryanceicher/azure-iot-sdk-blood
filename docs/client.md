@@ -85,7 +85,7 @@ callback thread.
 | `IOTEDGE_GATEWAYHOSTNAME` | Gateway host, including single labels or IPv4. No scheme or port |
 | `IOTEDGE_DEVICEID`, `IOTEDGE_MODULEID`, `IOTEDGE_MODULEGENERATIONID` | 1–128 ASCII letters, digits, `-._~`. Exclude `.` and `..` |
 | `IOTEDGE_AUTHSCHEME` | Exactly `sasToken` |
-| `IOTEDGE_WORKLOADURI` | `unix:///absolute/path` with a socket path up to 107 bytes and no query or fragment |
+| `IOTEDGE_WORKLOADURI` | `unix:///absolute/path` with a socket path up to 107 bytes and no ASCII controls, query or fragment |
 
 The client uses workload API `2018-06-28` for the trust bundle and signing,
 even if `IOTEDGE_APIVERSION` differs. It rejects `EdgeHubConnectionString`
@@ -159,8 +159,9 @@ The incoming budget covers inputs, connection events and unsolicited twins.
 Inputs allow a 256 KiB body plus 16 KiB metadata including name and source.
 An uncopyable input or exhausted receive budget latches `Overflow`. The
 adapter withholds the input PUBACK and refuses later inputs on that
-connection. Drain already copied results and close. Further work requires
-a new client. Redelivery is unverified. The separate reserved operation
+connection. Drain already copied results and close. Further valid submissions
+fail with `ReopenRequired` even when the pending budget is full. Redelivery
+is unverified. The separate reserved operation
 slots allow terminal results to survive pressure on incoming events.
 
 ## Twins

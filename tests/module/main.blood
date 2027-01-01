@@ -103,14 +103,19 @@ priv fn stalled(mut c: azure_iot.ModuleClient, mode: str) -> bool
 
 priv fn overload(mut c: azure_iot.ModuleClient) -> bool
     needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    // Leave a QoS 1 send outstanding so the ledger is full at overflow.
+    let sent = c.send(azure_iot.Message { body: [42] })?
+    assert sent.number() == 1
     let timer = std.time.Timer.start()
     while timer.elapsed_ms() < 6000 {
         if c.poll()? is .Some(event) {
             if event is .Input { .. } { return false }
             if event is .Overflow {
                 let .Err(error) = try c.poll() else { return false }
-                return error == .ReopenRequired &&
-                    (try c.send(azure_iot.Message { body: [] })) == .Err(.ReopenRequired)
+                return error == .ReopenRequired && c.pending() == 1 &&
+                    (try c.send(azure_iot.Message { body: [] })) == .Err(.ReopenRequired) &&
+                    (try c.get_twin()) == .Err(.ReopenRequired) &&
+                    (try c.report("{}")) == .Err(.ReopenRequired)
             }
         }
         std.time.sleep(std.time.millis(5))
@@ -291,7 +296,7 @@ priv fn run(mode: str) -> bool
     let opts = azure_iot.Options {
         receive_inputs: mode != "twins" && mode != "timeout" && mode != "on-demand",
         watch_twin: mode == "twins",
-        max_pending: if mode == "stall" || mode == "lost" { 1 } else { 4 },
+        max_pending: if mode == "stall" || mode == "lost" || mode == "overflow" { 1 } else { 4 },
         max_incoming_bytes: if mode == "overflow" { 128 } else { 1048576 },
         retry: if mode == "no-retry" { .None } else { .ExponentialWithJitter },
         connect_seconds: if mode == "no-retry" { 1 } else { 30 },
@@ -318,7 +323,7 @@ priv fn run(mode: str) -> bool
         return reason == .CommunicationError
     }
     if !report.unread.is_empty() { return false }
-    if mode == "lost" || mode == "stall" {
+    if mode == "lost" || mode == "stall" || mode == "overflow" {
         return report.unconfirmed.len() == 1 && report.unconfirmed[0].id.number() == 1 &&
             report.unconfirmed[0].operation == .Send
     }

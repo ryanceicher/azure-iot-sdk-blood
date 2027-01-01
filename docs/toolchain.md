@@ -61,7 +61,8 @@ source and builds the private prefix. `make native` rebuilds the local adapter
 offline. If the pinned revision or build configuration changes, inspect and
 move aside the old `dist/native/sdk` before rerunning setup.
 
-`make sdk-build` rebuilds the adapter, checks, lints and runs the workspace
+`make sdk-build` rebuilds the adapter, [checks callback ordering](../tests/native_queue.c),
+checks, lints and runs the workspace
 tests in release mode, compares the public signatures and builds both
 applications. `make sdk-check` also resolves a disposable Git package with
 an isolated home and package cache, checks the grants and removes access to

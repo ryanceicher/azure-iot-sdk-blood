@@ -309,7 +309,7 @@ int32_t biot_work(Client *c) {
         c->next_connect_step_ns = ns + 100000000; // 100 ms, no sleep
     }
     IoTHubModuleClient_LL_DoWork(c->ll);
-    return 0;
+    return c->overflow ? 1 : 0;
 }
 
 void biot_peek(Client *c, Header *out) {

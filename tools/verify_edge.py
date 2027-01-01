@@ -52,6 +52,7 @@ def configuration(lab, app):
         ("IOTEDGE_AUTHSCHEME", "unsupported", "InvalidEnvironment"),
         ("IOTEDGE_WORKLOADURI", "http://invalid", "InvalidEnvironment"),
         ("IOTEDGE_WORKLOADURI", "unix://relative.sock", "InvalidEnvironment"),
+        ("IOTEDGE_WORKLOADURI", lab.env["IOTEDGE_WORKLOADURI"] + "\n", "InvalidEnvironment"),
         ("IOTEDGE_DEVICEID", "", "InvalidEnvironment"),
         ("EdgeHubConnectionString", "unused", "AmbiguousCredentials"),
         ("IotHubConnectionString", "unused", "AmbiguousCredentials"),
@@ -192,15 +193,15 @@ def send_timeout(lab, app):
 def overflow(lab, app):
     with lab.run(app, "overflow") as child, lab.accept() as peer:
         peer.ready()
+        output(peer, b"*", {})  # Deliberately keep the pending budget full.
         peer.input(BODY, SOURCE)
-        peer.input(b"x", SOURCE, mid=8)
         try:
             while True:
                 require(peer.receive() is None, "input beyond limit was forwarded")
         except (EOFError, ConnectionResetError):
             pass
         finish(child)
-        require(not peer.acks, "acknowledged a refused input or its successor")
+        require(not peer.acks, "acknowledged a refused input")
 
 
 def multi(lab, app):

@@ -161,6 +161,7 @@ def main():
     parser.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
     native.verify()
+    native.check_queue()
     with tool.locked_toolchain() as (root, version), tempfile.TemporaryDirectory() as temp:
         tool.verify_release(root, version)
         exe, cc = tool.compiler(root, version)

@@ -86,9 +86,14 @@ priv fn host_name(value: str, hub: bool) -> bool {
 priv fn valid_env(name: str, value: str) -> bool {
     match name {
         "IOTEDGE_AUTHSCHEME" => value == "sasToken",
-        "IOTEDGE_WORKLOADURI" => value.starts_with("unix:///") && value.len() > 8 &&
-            value.len() < 115 && !value.ends_with("/") &&
-            !value.contains("\x00") && !value.contains("?") && !value.contains("#"),
+        "IOTEDGE_WORKLOADURI" => {
+            if !value.starts_with("unix:///") || value.len() <= 8 || value.len() >= 115 ||
+               value.ends_with("/") || value.contains("?") || value.contains("#") { return false }
+            for i in 0..value.len() {
+                if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+            }
+            true
+        },
         "IOTEDGE_IOTHUBHOSTNAME" => host_name(value, true),
         "IOTEDGE_GATEWAYHOSTNAME" => host_name(value, false),
         _ => value.len() <= 128 && safe_segment(value, "-._~"),

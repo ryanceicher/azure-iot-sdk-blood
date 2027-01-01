@@ -102,28 +102,50 @@ def setup():
     verify()
 
 
+def compile_c(*args):
+    run(
+        os.environ.get("CC", "cc"),
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-fPIC",
+        "-O2",
+        "-isystem",
+        SDK / "include",
+        *args,
+    )
+
+
+def check_queue():
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        program = Path(work) / "check-queue"
+        compile_c(
+            "-UNDEBUG",
+            ROOT / "tests/native_queue.c",
+            PREFIX / "lib/libazure_iot_edge_v1.a",
+            "-lcurl",
+            "-lssl",
+            "-lcrypto",
+            "-luuid",
+            "-lm",
+            "-lrt",
+            "-pthread",
+            "-o",
+            program,
+        )
+        run(program, cwd=work, env={}, timeout=10)
+    print("Native queue preserves reserved results and refuses inputs after overflow")
+
+
 def adapter():
     verify()
     lib = PREFIX / "lib"
     lib.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PREFIX) as work:
         stage = Path(work)
-        run(
-            os.environ.get("CC", "cc"),
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Werror",
-            "-fPIC",
-            "-O2",
-            "-isystem",
-            SDK / "include",
-            "-c",
-            ROOT / "lib/native/edge.c",
-            "-o",
-            stage / "edge.o",
-        )
+        compile_c("-c", ROOT / "lib/native/edge.c", "-o", stage / "edge.o")
         # The fetched Blood package links one versioned archive. Keep the
         # transitive library names and header search paths out of the consumer.
         archive = "libazure_iot_edge_v1.a"
