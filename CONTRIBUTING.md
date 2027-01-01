@@ -1,6 +1,8 @@
 # Contributing
 
-Start with one [issue](https://github.com/ryanceicher/azure-iot-sdk-blood/issues/new/choose).
+Check [help and reporting routes](SECURITY.md#get-help) and the
+[supported versions](SECURITY.md#supported-versions). For a change, start
+with one [issue](https://github.com/ryanceicher/azure-iot-sdk-blood/issues/new/choose).
 Explain the problem, boundaries and observable result. For a suspected vulnerability
 use [private reporting](SECURITY.md#report-privately). Follow our
 [code of conduct](CODE_OF_CONDUCT.md).

@@ -66,6 +66,12 @@ class DocumentationTests(GitFixture):
 
     def test_forms_and_template(self):
         for name, old, new, error in (
+            (
+                ".github/ISSUE_TEMPLATE/question.yml",
+                b"advisories/new",
+                b"advisories/new/unavailable",
+                "private reporting link",
+            ),
             (".github/ISSUE_TEMPLATE/config.yml", b"false", b"true", "private reporting link"),
             (
                 ".github/ISSUE_TEMPLATE/bug.yml",
@@ -76,7 +82,12 @@ class DocumentationTests(GitFixture):
             (".github/ISSUE_TEMPLATE/feature.yml", b"body:", b"body: [", "syntax"),
             (".github/pull_request_template.md", b"## Before", b"## Omitted", "template sections"),
             (".github/pull_request_template.md", b"Reviewed by", b"Removed", "review instructions"),
-            ("SECURITY.md", b"advisories/new", b"advisories/", "private reporting link"),
+            (
+                "SECURITY.md",
+                b"advisories/new",
+                b"advisories/new/unavailable",
+                "private reporting link",
+            ),
         ):
             with self.subTest(name=name):
                 original = (self.root / name).read_bytes()
