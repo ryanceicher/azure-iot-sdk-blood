@@ -111,8 +111,15 @@ class WorktreeTests(GitFixture):
         recipe = self.root / "Makefile"
         original = recipe.read_bytes()
         recipe.write_bytes(original.replace(b"\n", b"\r\n"))
-        self.git("diff", "--quiet")
+        # Refresh the stat cache for the normalized blob. Git reports clean,
+        # leaving the raw content comparison as the only reason to refuse.
+        self.git("add", "Makefile")
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=self.root, env=self.env
+        )
+        self.assertEqual(status, b"")
         self.run_setup(allowed=False)
         attributes.unlink()
         recipe.write_bytes(original)
+        self.git("add", "Makefile")
         self.run_setup(allowed=True)
