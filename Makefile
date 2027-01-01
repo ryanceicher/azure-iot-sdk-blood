@@ -7,11 +7,12 @@ TOOLS := .venv/tools
 RUFF ?= $(TOOLS)/bin/ruff
 PUBLICATION := $(PYTHON) -E -s -B -W error tools/publication.py
 
-.PHONY: help setup-tools check repo-check tool-tests tools-check
+.PHONY: help setup-tools install-hooks check repo-check tool-tests tools-check
 
 help:
 	@echo 'Requires Git 2.42+, Python 3.11+ with venv and GNU Make on Linux AMD64.'
 	@echo 'make setup-tools  Install pinned tooling in $(TOOLS)'
+	@echo 'make install-hooks  Enable local checks for this trusted clone and its worktrees'
 	@echo 'make check        Check the Git index, run tooling tests and verify Python style'
 	@echo 'make repo-check   Check staged files only'
 
@@ -19,6 +20,9 @@ setup-tools:
 	$(PYTHON) -m venv $(TOOLS)
 	$(TOOLS)/bin/python -m pip install --only-binary=:all: --require-hashes -r tools/requirements-lint.txt
 	$(PUBLICATION) setup
+
+install-hooks:
+	$(PYTHON) -E -s -B -W error tools/hooks.py install
 
 check: repo-check tool-tests tools-check
 
