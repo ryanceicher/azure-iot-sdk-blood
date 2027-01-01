@@ -28,9 +28,29 @@ def text_problem(data: bytes) -> str | None:
     return None
 
 
+def staged_paths() -> set[bytes]:
+    # ls-files also reports intent-to-add placeholders as empty files. Ask Git
+    # which paths would actually be committed, without writing trees or an index.
+    empty = git("hash-object", "-t", "tree", "/dev/null").decode().strip()
+    paths = git(
+        "diff",
+        "--cached",
+        "--ita-invisible-in-index",
+        "--ignore-submodules=none",
+        "--no-renames",
+        "--no-ext-diff",
+        "--name-only",
+        "-z",
+        empty,
+        "--",
+    )
+    return set(paths.split(b"\0")[:-1])
+
+
 def check_index() -> int:
     if git("rev-parse", "--show-prefix").strip():
         raise ValueError("run from the repository root")
+    paths = staged_paths()
     fields = "--format=%(objectmode) %(objectname) %(objectsize) %(stage)%x09%(path)"
     records = git("ls-files", "-z", fields).split(b"\0")[:-1]
     errors = []
@@ -41,6 +61,8 @@ def check_index() -> int:
         path = raw_path.decode("utf-8", errors="surrogateescape")
         if stage != "0":
             problem = "resolve the merge conflict and stage the result"
+        elif raw_path not in paths:
+            continue
         elif mode not in ("100644", "100755"):
             problem = "stage regular source files only"
         elif int(size) > MAX_BYTES:
@@ -68,13 +90,16 @@ def check_index() -> int:
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory) / "rules"
             staged.write_bytes(rules)
-            ignored = git("ls-files", "-zci", f"--exclude-from={staged}")
-        for raw_path in ignored.split(b"\0")[:-1]:
+            # Directory-only rules must not see unstaged directories.
+            ignored = git(
+                f"--work-tree={directory}", "ls-files", "-zci", f"--exclude-from={staged}"
+            )
+        for raw_path in sorted(paths.intersection(ignored.split(b"\0"))):
             path = raw_path.decode("utf-8", errors="surrogateescape")
             errors.append(f"{path!a} — ignored by .gitignore, unstage it and keep it local")
     if errors:
         raise ValueError("\n".join(errors))
-    return len(records)
+    return len(paths)
 
 
 if __name__ == "__main__":

@@ -119,3 +119,33 @@ class IndexTests(unittest.TestCase):
         self.check("resolve the merge conflict")
         self.stage("conflict.txt", b"resolved\n")
         self.check()
+
+    def test_intent_to_add_cannot_restore_deleted_rules(self):
+        self.git(
+            "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"
+        )
+        self.stage("dist/report.txt", b"generated\n")
+        self.git("rm", "-q", "--cached", ".gitignore")
+        self.git("add", "-N", ".gitignore")
+        self.check("stage a valid root .gitignore")
+        self.git("add", ".gitignore")
+        self.check("ignored by .gitignore")
+        self.git("rm", "-q", "--cached", "dist/report.txt")
+        self.check()
+
+    def test_intent_to_add_skipped_but_real_empty_file_checked(self):
+        self.stage(".gitignore", b"/dist/\n.env\n")
+        (self.root / ".env").touch()
+        self.git("add", "-Nf", ".env")
+        self.check()
+        self.git("add", "-f", ".env")
+        self.check("ignored by .gitignore")
+        self.git("rm", "-q", "--cached", ".env")
+        self.check()
+
+    def test_unstaged_directory_cannot_change_staged_regular_file(self):
+        self.stage("dist", b"regular file\n")
+        self.check()
+        (self.root / "dist").unlink()
+        (self.root / "dist").mkdir()
+        self.check()
