@@ -1,6 +1,7 @@
 """Exercise source release policy without a compiler, network or signing key."""
 
 import gzip
+import io
 import json
 import subprocess
 import sys
@@ -161,6 +162,29 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bundle.metadata(self.files, self.tag, self.rev)
 
+    def test_container_paths_are_source_but_not_generated_metadata(self):
+        with (
+            patch.object(stage_bundle, "ROOT", Path("/src")),
+            patch.object(Path, "home", return_value=Path("/root")),
+            patch.object(stage_bundle.publication, "verify"),
+            patch.object(stage_bundle.subprocess, "run") as scanner,
+        ):
+            scanner.return_value.returncode = 0
+            stage_bundle.scan({"Containerfile": b"COPY /src/app /root/app\n"})
+            scanner.assert_called_once()
+            for value in (b"/root/local", b"/src/checkout"):
+                with self.assertRaisesRegex(ValueError, "local build path"):
+                    stage_bundle.scan({"manifest.json": value})
+
+    def test_gzip_rejects_filename_and_timestamp(self):
+        raw = bundle.tar_bytes(self.prefix, self.files)
+        for filename, time in (("", 1), ("private-build", 0)):
+            data = io.BytesIO()
+            with gzip.GzipFile(filename=filename, mode="wb", fileobj=data, mtime=time) as stream:
+                stream.write(raw)
+            with self.assertRaisesRegex(ValueError, "gzip header"):
+                bundle.unpack(self.prefix, data.getvalue())
+
     def test_no_hidden_entries_links_or_noncanonical_metadata(self):
         raw = bundle.tar_bytes(self.prefix, self.files)
         header = tarfile.TarInfo.frombuf(raw[:512], "utf-8", "strict")
@@ -174,11 +198,13 @@ class BundleTests(unittest.TestCase):
             ("mode", 0o755),
         ):
             with patch.object(header, field, value), self.assertRaises(ValueError):
-                bundle.unpack(self.prefix, gzip.compress(header.tobuf() + raw[512:]))
+                bundle.unpack(self.prefix, gzip.compress(header.tobuf() + raw[512:], mtime=0))
         for changed in (raw[:-512], raw + raw, raw[:512] + raw):
             with self.assertRaises(bundle.ERRORS):
-                bundle.unpack(self.prefix, gzip.compress(changed))
+                bundle.unpack(self.prefix, gzip.compress(changed, mtime=0))
         with self.assertRaises(ValueError):
-            bundle.unpack(self.prefix, gzip.compress(raw) + gzip.compress(b"more"))
+            bundle.unpack(
+                self.prefix, gzip.compress(raw, mtime=0) + gzip.compress(b"more", mtime=0)
+            )
         with patch.object(bundle, "LIMIT", len(raw) - 1), self.assertRaises(ValueError):
-            bundle.unpack(self.prefix, gzip.compress(raw))
+            bundle.unpack(self.prefix, gzip.compress(raw, mtime=0))

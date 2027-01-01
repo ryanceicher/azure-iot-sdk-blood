@@ -264,6 +264,8 @@ def tar_bytes(prefix, files):
 
 
 def unpack(prefix, compressed):
+    # Deflate, no optional fields (including filename), zero timestamp.
+    require(compressed[:8] == b"\x1f\x8b\x08\x00\x00\x00\x00\x00", "unexpected gzip header")
     stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
     raw = stream.decompress(compressed, LIMIT + 1)
     require(len(raw) <= LIMIT and stream.eof and not stream.unused_data, "invalid gzip stream")

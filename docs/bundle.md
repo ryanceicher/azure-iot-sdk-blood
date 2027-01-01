@@ -36,8 +36,9 @@ third-party texts. The one other generated source entry is
 `DEPENDENCIES.json`. Review every addition or deletion in the policy with
 the corresponding Git change. Ignored local products, credentials and
 logs are never selected. The pinned Gitleaks scan covers unpacked content
-as well as the manifest and checksums. Also inspect the files manually for
-local paths, private data, embedded deployment settings and licensing.
+as well as the manifest and checksums. Generated entries are checked for
+checkout and home paths. Inspect Git sources manually for private data,
+machine-specific paths, embedded deployment settings and licensing.
 
 The four unsigned project assets are the following.
 
@@ -86,8 +87,9 @@ python3 -E -s -B tools/verify_edge.py --case environment --case forward
 ```
 
 The verifier rejects missing, altered and extra downloads, a mismatched
-version or revision, unknown archive paths, links and noncanonical
-headers before writing to a new directory. It does not invoke Git,
+version or revision, unknown paths, links, noncanonical USTAR headers
+and gzip filenames or timestamps before writing a new directory.
+It does not invoke Git,
 execute archived programs or follow archive links. The subsequent
 [smoke test](../README.md#try-the-local-module) needs native build tools,
 network access to fetch pinned dependencies and a free loopback port 8883.

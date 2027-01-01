@@ -54,9 +54,14 @@ def scan(files):
         root = Path(temp)
         directory = root / "scan"
         directory.mkdir()
-        for i, data in enumerate(files.values()):
-            for path in (ROOT, Path.home()):
-                require(os.fsencode(path) + b"/" not in data, "local build path in distribution")
+        for i, (name, data) in enumerate(files.items()):
+            # Git blobs can contain intentional container paths such as /src and /root.
+            # Local staging must not inject either checkout or home into generated data.
+            if name not in bundle.PROJECT:
+                for path in (ROOT, Path.home()):
+                    require(
+                        os.fsencode(path) + b"/" not in data, "local build path in distribution"
+                    )
             publication.write_text_input(directory / f"{i}.txt", data)
         result = subprocess.run(
             [
