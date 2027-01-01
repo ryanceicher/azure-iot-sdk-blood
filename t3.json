@@ -4,7 +4,7 @@
   "scripts": [
     {
       "name": "Setup Worktree",
-      "command": "if branch=$(git symbolic-ref -q HEAD) && test \"$branch\" != refs/heads/main && base=$(git rev-parse --verify refs/remotes/origin/main) && test \"$(git rev-parse HEAD)\" = \"$base\" && dirty=$(git status --porcelain --untracked-files=all --ignored=matching) && test -z \"$dirty\"; then exec make -f Makefile setup-worktree; fi; echo 'Skipped automatic setup. Review the checkout and run make setup-worktree if trusted.' >&2; exit 1",
+      "command": "if base=$(git show-ref --verify --hash -- refs/remotes/origin/main) && guard=$(git --no-replace-objects cat-file blob \"$base:tools/worktree_setup.py\") && test -n \"$guard\"; then exec python3 -I -B -W error -c \"$guard\" \"$base\"; fi; echo 'Skipped automatic setup. Fetch origin/main and review the checkout before running make setup-worktree.' >&2; exit 1",
       "icon": "configure",
       "runOnWorktreeCreate": true,
       "async": false

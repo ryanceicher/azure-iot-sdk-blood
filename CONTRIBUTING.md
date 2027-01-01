@@ -44,12 +44,16 @@ at the local `origin/main` revision. It calls `make setup-worktree`, which insta
 the pinned tools, verifies Blood, copies the official skill, installs the shared
 hooks and runs the doctor. Initial setup requires network access.
 
-Automatic setup is for a fresh checkout. It stops on a detached head, on
-`main`, when the base is missing or different, or when it finds local changes
-or extra files, including ignored files. Inspect the revision and local files
-before running `make setup-worktree` manually. For untrusted changes, use a
-separate disposable clone without automatic setup. The branch check assumes
-you trust the remote and the tracked configuration.
+T3 loads the [setup check](tools/worktree_setup.py) from the exact
+`refs/remotes/origin/main` commit. It requires a topic branch at that commit,
+a clean index and matching file contents on disk. Extra files, including
+ignored files, and index flags that can hide changes stop automatic setup.
+This includes sparse checkouts and worktrees with assume-unchanged files.
+
+If setup stops, inspect the revision and local files before running
+`make setup-worktree` manually. For untrusted changes, use a separate disposable
+clone without automatic setup. This check assumes you trust the clone, its
+remote and the tracked project configuration.
 
 **Doctor** verifies the compiler and skill. **Check** runs the full local gate.
 These scripts also work as `make doctor` and `make check` without T3 Code.

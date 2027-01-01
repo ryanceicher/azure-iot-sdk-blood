@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 from git_fixture import GitFixture
@@ -23,14 +24,17 @@ class WorktreeTests(GitFixture):
         self.assertEqual(commands["Check"], "make check")
         self.assertEqual(commands["Doctor"], "make doctor")
         self.stage("Makefile", b"setup-worktree:\n\t@echo trusted > invoked\n")
+        self.stage('file with "quotes" and spaces.txt', b"example\n")
+        self.stage("tools/worktree_setup.py", (ROOT / "tools/worktree_setup.py").read_bytes())
         self.base = self.commit()
         self.git("update-ref", "refs/remotes/origin/main", self.base)
 
-    def run_setup(self, *, allowed):
-        marker = self.root / "invoked"
+    def run_setup(self, *, allowed, cwd=None):
+        cwd = cwd or self.root
+        marker = cwd / "invoked"
         result = subprocess.run(
             ["sh", "-c", self.setup],
-            cwd=self.root,
+            cwd=cwd,
             env=self.env,
             capture_output=True,
             text=True,
@@ -70,3 +74,45 @@ class WorktreeTests(GitFixture):
         (self.root / ".git/info/exclude").write_text("GNUmakefile\n")
         (self.root / "GNUmakefile").write_text("setup-worktree:\n\t@echo unexpected > invoked\n")
         self.run_setup(allowed=False)
+
+    def test_similarly_named_tag_cannot_supply_a_missing_remote_base(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("tag", "refs/remotes/origin/main", self.base)
+        self.run_setup(allowed=False)
+
+    def test_hidden_makefile_changes_block_automatic_setup(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", flag, "Makefile")
+                (self.root / "Makefile").write_text("setup-worktree:\n\t@echo changed > invoked\n")
+                self.run_setup(allowed=False)
+                self.git("update-index", "--no-" + flag[2:], "Makefile")
+                self.git("restore", "Makefile")
+        self.run_setup(allowed=True)
+
+    def test_ignore_stat_in_a_linked_worktree_cannot_hide_a_modified_recipe(self):
+        self.git("config", "core.ignoreStat", "true")
+        with tempfile.TemporaryDirectory() as tmp:
+            linked = Path(tmp) / "linked"
+            self.git("worktree", "add", "-q", "-b", "linked", str(linked), self.base)
+            (linked / "Makefile").write_text("setup-worktree:\n\t@echo changed > invoked\n")
+            self.run_setup(allowed=False, cwd=linked)
+
+    def test_modified_guard_cannot_approve_itself(self):
+        self.git("update-index", "--assume-unchanged", "tools/worktree_setup.py")
+        (self.root / "tools/worktree_setup.py").write_text(
+            "from pathlib import Path\nPath('invoked').touch()\n"
+        )
+        self.run_setup(allowed=False)
+
+    def test_clean_filter_cannot_mask_different_local_bytes(self):
+        attributes = self.root / ".git/info/attributes"
+        attributes.write_text("Makefile text eol=crlf\n")
+        recipe = self.root / "Makefile"
+        original = recipe.read_bytes()
+        recipe.write_bytes(original.replace(b"\n", b"\r\n"))
+        self.git("diff", "--quiet")
+        self.run_setup(allowed=False)
+        attributes.unlink()
+        recipe.write_bytes(original)
+        self.run_setup(allowed=True)
