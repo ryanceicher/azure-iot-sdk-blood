@@ -13,14 +13,23 @@ Applications need no C source.
 
 ## Try the local module
 
-From a trusted checkout with the [build prerequisites](CONTRIBUTING.md#trusted-setup),
-run the following commands in order.
+From a trusted checkout or unpacked source archive with the
+[build prerequisites](CONTRIBUTING.md#trusted-setup), run these commands in
+order. Setup uses Git to fetch the native sources. You can leave the SDK
+archive as extracted.
 
 ```sh
 make setup-blood setup-native doctor
 make sdk-build
 python3 -E -s -B tools/verify_edge.py --case environment --case forward
 ```
+
+Open the printed JSON record under `dist/verification/`. In a checkout,
+`source` is `git` and the record includes the current commit and Git dirty
+flag. In an archive, `source` is `export` and both `head` and `dirty` are
+`null`, even inside another checkout. The per-case SHA-256 identifies the
+binary that ran. Check the archive's origin separately. Contributor checks
+such as `make check` and hook setup require a Git checkout.
 
 The [Blood example](examples/filter/main.blood) forwards a binary message
 from `input1` to `output1`. The disposable local peer checks the bytes and

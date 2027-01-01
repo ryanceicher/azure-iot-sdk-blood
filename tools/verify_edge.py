@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import platform
 import signal
 import ssl
@@ -591,6 +592,26 @@ def deadline(signum, frame):
     raise RuntimeError("scenario exceeded its wall-clock deadline")
 
 
+def source_identity(root):
+    # Git searches parent directories by default. Only consult metadata at
+    # the SDK root, including the .git file used by linked worktrees.
+    if not (root / ".git").exists():
+        return {"source": "export", "head": None, "dirty": None}
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args):
+        return subprocess.check_output(["git", "--git-dir=.git", *args], cwd=root, env=env)
+
+    top = os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))
+    require(root.samefile(top), "Git worktree does not match the SDK root")
+    return {
+        "source": "git",
+        "head": git("rev-parse", "--verify", "HEAD^{commit}").decode().strip(),
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=normal")),
+    }
+
+
 def verify(binaries, scenarios):
     directory = ROOT / "dist/verification"
     directory.mkdir(parents=True, exist_ok=True)
@@ -600,8 +621,7 @@ def verify(binaries, scenarios):
     results = {}
     record = {
         "started": started.isoformat(),
-        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-        "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)),
+        **source_identity(ROOT),
         "blood_pin": tool.pin(),
         "azure_c_pin": native.REVISION,
         "edge_reference": "1.6.8",
