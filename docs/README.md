@@ -16,4 +16,5 @@ Deployment and cloud delivery are unverified.
 - [Report a vulnerability privately](../SECURITY.md#report-privately)
 - [Understand merge review](../MAINTAINERS.md#merge-review)
 - [Inventory dependencies and stage notices](dependencies.md)
+- [Stage and verify a source candidate](bundle.md)
 - [Read the project license](../LICENSE)
