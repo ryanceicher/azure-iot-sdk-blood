@@ -33,6 +33,9 @@ class CompatibilityTests(unittest.TestCase):
     def test_duplicate_id_unknown_evidence_and_incomplete_inventory(self):
         for old, new in [
             ("| close |", "| open |"),
+            ("| limited |", "| supported |"),
+            ("| deferred |", "| limited |"),
+            ("| supported |", "| deferred |"),
             ("| simulated |", "| cloud |"),
             ("| 82, 95,", "| 95,"),
             ("| 283, 291 |", "| 283, 283 |"),
