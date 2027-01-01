@@ -51,6 +51,7 @@ docs/dependencies.md
 docs/install.md
 docs/lifetime.md
 docs/quickstart.md
+docs/release.md
 docs/routing.md
 docs/toolchain.md
 docs/trust.md
@@ -111,6 +112,7 @@ tests/test_lifetime.py
 tests/test_pr_gate.py
 tests/test_pr_workflow.py
 tests/test_publication.py
+tests/test_release.py
 tests/test_repo.py
 tests/test_routing.py
 tests/test_source_identity.py
@@ -143,6 +145,7 @@ tools/native-pins.json
 tools/native.py
 tools/pr_gate.py
 tools/publication.py
+tools/rehearse_release.py
 tools/repo.py
 tools/requirements-lint.txt
 tools/requirements-markdown.txt

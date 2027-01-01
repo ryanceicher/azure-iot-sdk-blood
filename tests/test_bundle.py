@@ -51,7 +51,7 @@ class SourceTests(GitFixture):
                 stage_bundle.project_files(head)
 
 
-class BundleTests(unittest.TestCase):
+class BundleFixture(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -99,6 +99,8 @@ class BundleTests(unittest.TestCase):
             scanner.assert_called_once()
         return folder
 
+
+class BundleTests(BundleFixture):
     def test_staging_twice_and_independent_offline_extraction(self):
         one, two = self.stage("first"), self.stage("second")
         self.assertEqual(inventory.installed_files(one), inventory.installed_files(two))

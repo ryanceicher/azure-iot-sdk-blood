@@ -24,4 +24,5 @@ observed inbound and outbound methods. Cloud ingestion remains unverified.
 - [Understand merge review](../MAINTAINERS.md#merge-review)
 - [Inventory dependencies and stage notices](dependencies.md)
 - [Stage and verify a source candidate](bundle.md)
+- [Rehearse and authorize a release](release.md)
 - [Read the project license](../LICENSE)
