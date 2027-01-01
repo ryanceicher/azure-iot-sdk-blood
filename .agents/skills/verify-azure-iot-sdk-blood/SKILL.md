@@ -31,6 +31,12 @@ binaries directly with inherited credentials or point the peer at live Edge.
 - `forward` verifies signing scope, a TLS MQTT CONNECT, binary input, named
   output and correlation metadata. The child must wait for peer PUBACK.
 
+Use `--case methods --case method-limits --case method-reconnect --case method-opt-out --case method-timeout` for the
+method server, out-of-order replies, concurrent telemetry and reported state,
+expiry, overload and restored subscriptions after opting out. The last case
+withholds PUBACK for about 120 s and checks method subscription recovery.
+Replies use QoS 0.
+
 Use `--help` for other cases, including `twins`, `overflow`, `restart`
 (about 61 s) and `timeout` (about 120 s). For full evidence run
 `make sdk-check`. It builds a fresh Git consumer and validates the

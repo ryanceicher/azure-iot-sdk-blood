@@ -24,7 +24,7 @@ metadata, application properties and the output name, then acknowledges the
 publication. A successful module exits only after its delivery event.
 
 Use `make sdk-check` to run the complete suite including a fresh Git
-consumer. Allow about four minutes for the reconnect and timeout scenarios.
+consumer. Allow about six minutes for the reconnect and timeout scenarios.
 The harness removes its temporary socket, certificate and child processes.
 It keeps a redacted JSON file per run under `dist/verification/`. Check the
 printed file's revision, dirty flag, binary hashes, timeouts, elapsed times,
@@ -76,7 +76,8 @@ revision. Use the same Clang and LLD pair as [the doctor](toolchain.md).
 Provide `std.sys.Host` and `azure_iot.Edge` at the application boundary.
 `azure_iot.from_environment()` returns a linear `ModuleClient`. Pass
 `azure_iot.Options { receive_inputs: true, watch_twin: true }` to opt into
-inputs and unsolicited twin events. Each is off by default. There is no
+inputs and unsolicited twin events. Add `receive_methods: true` for direct
+methods. All three are off by default. There is no
 callback thread.
 
 | Required environment value | Accepted form |
@@ -164,6 +165,55 @@ fail with `ReopenRequired` even when the pending budget is full. Redelivery
 is unverified. The separate reserved operation
 slots allow terminal results to survive pressure on incoming events.
 
+## Receive direct methods
+
+Enable `receive_methods` at construction. The [method server](../examples/methods/main.blood)
+runs a single event loop. A request owns its name and original UTF-8 JSON
+payload. Match the name and call `respond` on the same client. For example,
+inside the event match you can implement echo with a fallback.
+
+```blood
+.Method { request } => {
+    match request.name {
+        "echo" => client.respond(request, 200, request.payload)?,
+        _ => client.respond(request, 404, r#"{"error":"unknown method"}"#)?,
+    }
+},
+```
+
+A handler can save the request and continue polling. The adapter keeps the
+correlation token private, so concurrent requests can complete in any order.
+Call `std.json.decode<T>` to read a typed argument and `std.json.encode` to
+build a result. Pass one JSON value up to 128 KiB, including quotes for a
+string. Both request and response validation accept up to 128 nested JSON
+containers. The default response body is `null`. A nonnegative `i32` is an
+application status, independent of the HTTP result seen by a service caller.
+
+- Bad response status, malformed JSON and oversized payloads return
+  `InvalidMethodStatus`, `InvalidMethodPayload` and `TooLarge` respectively.
+  Correct the request's response and try again before expiry.
+- One transport attempt consumes the token even on `NativeFailure`. Success
+  means submission to MQTT at QoS 0. There is no delivery event. Duplicate,
+  expired, disconnected and previous-client tokens return `MethodExpired`.
+- The local deadline runs from receipt, defaults to 30 seconds and accepts
+  1–300 via `method_timeout_seconds`. Poll regularly. Expiry is checked on
+  poll and reply, with a best-effort 504. Close and disconnect invalidate
+  pending requests with a best-effort 503. An unread call in a close report
+  can no longer be answered. The caller may have timed out earlier.
+- Names use the module ID subset. The adapter rejects bad names or invalid
+  JSON with 400 and payloads over 128 KiB with 413. Queued names and bodies
+  count toward incoming capacity. `max_incoming` also limits outstanding
+  replies after polling. Excess requests receive 429 without closing the
+  session. These replies are best effort. Method calls do not use the
+  outgoing operation ledger.
+- An opted-out client never subscribes to methods. If the broker restores a
+  previous subscription, stale calls receive a best-effort 404 without a
+  Blood event.
+
+After `make sdk-build`, run
+`python3 -E -s -B tools/verify_edge.py --case methods --case method-limits --case method-reconnect --case method-opt-out --case method-timeout`
+to exercise the example and its failure cases using only local fixtures.
+
 ## Twins
 
 `client.get_twin()` requests a full document. `watch_twin` opts into the
@@ -245,6 +295,7 @@ pub fn azure_iot.ModuleClient.pending(client: ModuleClient) -> u64
 pub fn azure_iot.ModuleClient.pending_bytes(client: ModuleClient) -> u64
 pub fn azure_iot.ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error }
 pub fn azure_iot.ModuleClient.report(mut client: ModuleClient, patch: str) -> OperationId needs { Edge } fails { Error }
+pub fn azure_iot.ModuleClient.respond(mut client: ModuleClient, request: MethodRequest, status: i32, payload: str = "null") needs { Edge } fails { Error }
 pub fn azure_iot.ModuleClient.send(mut client: ModuleClient, message: Message) -> OperationId needs { Edge } fails { Error }
 pub fn azure_iot.ModuleClient.send_to_output(mut client: ModuleClient, output: str, message: Message) -> OperationId needs { Edge } fails { Error }
 pub fn azure_iot.OperationId.number(id: OperationId) -> u64
@@ -254,6 +305,7 @@ pub fn azure_iot.from_environment(options: Options = Options {}) -> ModuleClient
 pub linear struct azure_iot.ModuleClient
 pub struct azure_iot.CloseReport
 pub struct azure_iot.Message
+pub struct azure_iot.MethodRequest
 pub struct azure_iot.OperationId
 pub struct azure_iot.Options
 pub struct azure_iot.Pending

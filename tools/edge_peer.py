@@ -257,8 +257,8 @@ class Peer:
         require(scheme == "SharedAccessSignature" and token.get("sig") == DIGEST, "wrong signer")
         require((token["sr"], token["se"]) in signatures, "CONNECT did not use workload signature")
 
-    def connack(self, status=0):
-        self.sock.sendall(bytes([32, 2, 0, status]))
+    def connack(self, status=0, *, resumed=False):
+        self.sock.sendall(bytes([32, 2, int(resumed), status]))
 
     def subscribe(self, data):
         require(len(data) > 2, "empty subscription")

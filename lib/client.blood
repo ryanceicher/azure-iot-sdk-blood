@@ -14,7 +14,7 @@ pub fn from_environment(options: Options = Options {}) -> ModuleClient
     needs { Edge, std.sys.Env } fails { Error } {
     let config = settings(options)?
     let env = environment()?
-    if Native.abi() != 1 { fail .IncompatibleAdapter }
+    if Native.abi() != 2 { fail .IncompatibleAdapter }
     let code: i32 = 0
     let .Some(handle) = Native.open(config, env.view_of(), mut code) else {
         match code {
@@ -112,17 +112,32 @@ pub fn ModuleClient.report(mut client: ModuleClient, patch: str) -> OperationId
 }
 
 priv fn next_event(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error } {
-    let h = Header {}
-    Native.peek(client.handle, mut h)
-    if h.kind == 0 { return .None }
-    if h.size > MAX_BODY || h.meta > MAX_META { fail .NativeFailure }
-    let body: Vec<u8> = Vec.filled(h.size, 0)
-    let meta: Vec<u8> = Vec.filled(h.meta, 0)
-    if Native.pop(client.handle, mut body.items.slice_mut(0, h.size),
-                  mut meta.items.slice_mut(0, h.meta)) != 0 { fail .NativeFailure }
+    loop {
+        let h = Header {}
+        Native.peek(client.handle, mut h)
+        if h.kind == 0 { return .None }
+        if h.size > MAX_BODY || h.meta > MAX_META { fail .NativeFailure }
+        let body: Vec<u8> = Vec.filled(h.size, 0)
+        let meta: Vec<u8> = Vec.filled(h.meta, 0)
+        if Native.pop(client.handle, mut body.items.slice_mut(0, h.size),
+                      mut meta.items.slice_mut(0, h.meta)) != 0 { fail .NativeFailure }
+        if h.kind == 9 {
+            if method_request(h.id, meta.view_of(), body.view_of()) is .Some(request) {
+                return .Some(.Method { request })
+            }
+            // Invalid input is a request error, not a session failure.
+            if Native.respond(client.handle, h.id, 400, "{}") == 1 { fail .NativeFailure }
+            continue
+        }
+        return .Some(decode_event(mut client, h, move body, meta.view_of())?)
+    }
+}
+
+priv fn decode_event(mut client: ModuleClient, h: Header, move body: Vec<u8>, meta: [u8])
+    -> Event fails { Error } {
     let id = OperationId { value: h.id }
     let event: Event = match h.kind {
-        1 => input_event(move body, meta.view_of())?,
+        1 => input_event(move body, meta)?,
         2 => .Connected,
         3 => {
             client.versions.synced = false
@@ -154,7 +169,7 @@ priv fn next_event(mut client: ModuleClient) -> Option<Event> needs { Edge } fai
         8 => .Overflow,
         _ => fail .NativeFailure,
     }
-    .Some(event)
+    event
 }
 
 /// Return one owned event. If none is queued, perform at most one LL work step.

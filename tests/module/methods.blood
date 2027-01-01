@@ -1,0 +1,65 @@
+namespace exercise
+
+// Used by the protocol peer to force deadlines, overload and stale responses.
+priv fn methods() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let options = azure_iot.Options {
+        receive_methods: true, method_timeout_seconds: 2, max_incoming: 2, max_incoming_bytes: 1024,
+    }
+    let c = azure_iot.from_environment(options)?
+    defer azure_iot.close_quiet(move c)
+    let held: Option<azure_iot.MethodRequest> = .None
+    let mix = false
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 60000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Method { request } => {
+                match request.name {
+                    "mix" => {
+                        mix = true
+                        held = .Some(move request)
+                        let _ = c.send(azure_iot.Message { body: [42] })?
+                        let _ = c.report(r#"{"active":true}"#)?
+                    },
+                    "hold" => {
+                        held = .Some(move request)
+                        let _ = c.send(azure_iot.Message { body: [42] })?
+                    },
+                    "reverse" => {
+                        let .Some(first) = held else { return false }
+                        assert (try c.respond(request, -1)) == .Err(.InvalidMethodStatus)
+                        assert (try c.respond(request, 200, "bad")) == .Err(.InvalidMethodPayload)
+                        c.respond(request, 201, request.payload)?
+                        assert (try c.respond(request, 201)) == .Err(.MethodExpired)
+                        c.respond(first, 200, first.payload)?
+                        held = .None
+                    },
+                    "stale" => {
+                        let .Some(first) = held else { return false }
+                        assert (try c.respond(first, 200)) == .Err(.MethodExpired)
+                        c.respond(request, 204)?
+                        held = .None
+                    },
+                    "ignore" => continue,
+                    "quit" => return true,
+                    _ => return false,
+                }
+            },
+            .Delivery { outcome, .. } => assert outcome == .Acknowledged,
+            .Reported { status, .. } => assert status == 204,
+            .Overflow => return false,
+            _ => {},
+        }
+        if mix && c.pending() == 0 {
+            let .Some(first) = held else { return false }
+            c.respond(first, 200, r#"{"sent":true}"#)?
+            held = .None
+            mix = false
+        }
+    }
+    false
+}

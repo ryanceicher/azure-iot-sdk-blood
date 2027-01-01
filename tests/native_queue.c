@@ -3,10 +3,36 @@
 #include "../lib/native/edge.c"
 #include <assert.h>
 
+static void disconnect_full_batch(Client *c) {
+    c->options = (Settings){.max_pending = 1, .max_events = 3, .max_bytes = 128};
+    c->connected = true;
+    Event *first = incoming(c, METHOD, 4, 2);
+    first->info.id = 41;
+    enqueue(first);
+    Event *result = reserve(c, DELIVERY, 17);
+    delivered(IOTHUB_CLIENT_CONFIRMATION_OK, result);
+    Event *patch = incoming(c, PATCH, 3, 0);
+    enqueue(patch);
+    Event *last = incoming(c, METHOD, 8, 4);
+    last->info.id = 42;
+    enqueue(last);
+    assert(c->count == 3 && c->bytes == 21);
+    changed(IOTHUB_CLIENT_CONNECTION_UNAUTHENTICATED, IOTHUB_CLIENT_CONNECTION_NO_NETWORK, c);
+    assert(!c->overflow && c->count == 2 && c->bytes == 3);
+    assert(c->head == result && result->next == patch && patch->next == c->tail);
+    assert(c->tail->info.kind == DISCONNECTED);
+    changed(IOTHUB_CLIENT_CONNECTION_AUTHENTICATED, IOTHUB_CLIENT_CONNECTION_OK, c);
+    assert(!c->overflow && c->tail->info.kind == CONNECTED);
+    while (c->head)
+        release_front(c);
+    assert(!c->count && !c->bytes && !c->tail);
+}
+
 int main(void) {
     assert(IoTHub_Init() == 0);
     Client *c = calloc(1, sizeof(*c) + sizeof(Event));
     assert(c);
+    disconnect_full_batch(c);
     c->options = (Settings){.max_pending = 1, .max_events = 1, .max_bytes = 128};
     Event *result = reserve(c, DELIVERY, 1);
     assert(result);

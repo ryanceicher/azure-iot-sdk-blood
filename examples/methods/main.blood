@@ -1,0 +1,49 @@
+namespace methods
+
+// Match names in the same loop as messages, twin changes and delivery events.
+priv fn answer(mut client: azure_iot.ModuleClient, request: azure_iot.MethodRequest)
+    needs { azure_iot.Edge } fails { azure_iot.Error } {
+    match request.name {
+        "ping" => client.respond(request, 200, r#"{"ready":true}"#)?,
+        "echo" => client.respond(request, 200, request.payload)?,
+        "double" => {
+            let .Ok(value) = try std.json.decode<u32>(request.payload) else {
+                client.respond(request, 400, r#"{"error":"expected u32"}"#)?
+                return
+            }
+            client.respond(request, 200, std.json.encode(value.to_u64() * 2))?
+        },
+        _ => client.respond(request, 404, r#"{"error":"unknown method"}"#)?,
+    }
+}
+
+priv fn serve() needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let client = azure_iot.from_environment(azure_iot.Options { receive_methods: true })?
+    defer azure_iot.close_quiet(move client)
+    loop {
+        let .Some(event) = client.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Method { request } => answer(mut client, request) catch {
+                azure_iot.Error.MethodExpired => continue,
+                e => fail e,
+            },
+            .Overflow => fail .ReopenRequired,
+            _ => {},
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, azure_iot.Edge } {
+        serve() catch {
+            e => {
+                std.sys.Stdio.eprintln("Method service failed: $e")
+                return 1
+            },
+        }
+        0
+    }
+}

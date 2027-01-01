@@ -1,0 +1,5 @@
+Package {
+    name: "methods"
+    entry: "methods.main"
+    deps: [Dep { name: "azure_iot", caps: [.Env], allow_ffi: true }]
+}

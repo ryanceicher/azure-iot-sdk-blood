@@ -103,19 +103,28 @@ def setup():
 
 
 def compile_c(*args):
-    run(
-        os.environ.get("CC", "cc"),
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Wpedantic",
-        "-Werror",
-        "-fPIC",
-        "-O2",
-        "-isystem",
-        SDK / "include",
-        *args,
-    )
+    # Upstream installs its private transport and authorization headers flat,
+    # but the former still includes the latter via internal/.
+    with tempfile.TemporaryDirectory(dir=PREFIX) as work:
+        internal = Path(work) / "internal"
+        internal.mkdir()
+        name = "iothub_client_authorization.h"
+        (internal / name).symlink_to(SDK / "include/azureiot" / name)
+        run(
+            os.environ.get("CC", "cc"),
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-fPIC",
+            "-O2",
+            "-isystem",
+            SDK / "include",
+            "-isystem",
+            work,
+            *args,
+        )
 
 
 def check_queue():
@@ -124,7 +133,7 @@ def check_queue():
         compile_c(
             "-UNDEBUG",
             ROOT / "tests/native_queue.c",
-            PREFIX / "lib/libazure_iot_edge_v1.a",
+            PREFIX / "lib/libazure_iot_edge_v2.a",
             "-lcurl",
             "-lssl",
             "-lcrypto",
@@ -148,7 +157,7 @@ def adapter():
         compile_c("-c", ROOT / "lib/native/edge.c", "-o", stage / "edge.o")
         # The fetched Blood package links one versioned archive. Keep the
         # transitive library names and header search paths out of the consumer.
-        archive = "libazure_iot_edge_v1.a"
+        archive = "libazure_iot_edge_v2.a"
         commands = [f"CREATE {archive}", "ADDMOD edge.o"]
         commands.extend(f"ADDLIB ../sdk/lib/lib{name}.a" for name in LIBRARIES)
         run("ar", "-M", input="\n".join([*commands, "SAVE", "END", ""]), text=True, cwd=stage)

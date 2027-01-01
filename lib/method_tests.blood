@@ -1,0 +1,42 @@
+namespace azure_iot
+
+test "method opt in and local deadlines" {
+    assert settings(Options {})?.method_seconds == 0
+    assert settings(Options { receive_methods: true })?.method_seconds == 30
+    assert settings(Options { receive_methods: true, method_timeout_seconds: 300 })?.method_seconds == 300
+    let invalid: Vec<u32> = [0, 301]
+    for seconds in invalid {
+        let .Err(e) = try settings(Options { method_timeout_seconds: seconds }) else {
+            fail std.NotFound {}
+        }
+        assert e == .InvalidOptions
+    }
+}
+
+test "method requests preserve JSON text without accepting malformed frames" {
+    let body = r#" { "n": 12345678901234567890, "values":[true, null, "☀"] } "#
+    let .Some(r) = method_request(7, "Set.Mode-1", body) else { fail std.NotFound {} }
+    assert r.name == "Set.Mode-1" && r.payload == body && r.token == 7
+    for name in ["", "x/y", "x\n", "+", "#", "a?b"] {
+        assert method_request(1, name, "{}").is_none()
+    }
+    assert method_request(1, "echo", [255]).is_none()
+    for invalid in ["", "bad", "{", "null{}", "true\x00"] {
+        assert (try validate_payload(invalid)) == .Err(.InvalidMethodPayload)
+    }
+    for valid in ["null", "false", "[]", "{}", "42", r#""ok""#] {
+        validate_payload(valid)?
+    }
+    let big = std.text.from_utf8(Vec.filled(MAX_METHOD + 1, 32))?
+    assert (try validate_payload(big)) == .Err(.TooLarge)
+}
+
+test "method payloads accept up to 128 nested containers" {
+    let body = "0"
+    for _ in 0..128 { body = "[$body]" }
+    validate_payload(body)?
+    assert method_request(1, "echo", body).is_some()
+    let deeper = "[$body]"
+    assert (try validate_payload(deeper)) == .Err(.InvalidMethodPayload)
+    assert method_request(1, "echo", deeper).is_none()
+}

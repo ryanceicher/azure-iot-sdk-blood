@@ -5,10 +5,10 @@ Package {
     ffi: Ffi {
         symbols: [
             "biot_abi", "biot_open", "biot_close", "biot_work", "biot_peek", "biot_pop",
-            "biot_send", "biot_report", "biot_get_twin",
+            "biot_send", "biot_report", "biot_get_twin", "biot_respond",
         ]
         linux: Link {
-            libs: ["azure_iot_edge_v1", "curl", "ssl", "crypto", "uuid", "m", "rt"]
+            libs: ["azure_iot_edge_v2", "curl", "ssl", "crypto", "uuid", "m", "rt"]
             ld_flags: ["-pthread"]
         }
     }

@@ -44,6 +44,7 @@ pub enum Event {
     Connected,
     Disconnected { reason: ConnectionReason },
     Input { name: str, source_device: str, source_module: str, message: Message },
+    Method { request: MethodRequest },
     Delivery { id: OperationId, outcome: Delivery },
     Twin { id: Option<OperationId>, update: TwinUpdate },
     TwinFailed { id: Option<OperationId> },
