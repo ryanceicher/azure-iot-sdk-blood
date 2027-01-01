@@ -34,6 +34,11 @@ workload counts, negotiated TLS versions, packet IDs, DUP flags and outcome.
 A selected subset is evidence for those cases alone. The test peer never
 routes messages. See the [verification procedure](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md).
 
+The short workload stall checks print a separate JSON record to stdout.
+To include the two real silent-peer timeouts, run
+`python3 -E -s -B tools/check_stalls.py --timeouts` after building.
+Save that output separately from the protocol record.
+
 ## Use as a Git dependency
 
 For a public commit, [install the package and matching adapter](install.md)
@@ -111,7 +116,9 @@ workload requests. The adapter never sleeps to enforce this interval.
 The example waits 5 ms after an idle step and
 checks a 15 s caller deadline between steps. Workload calls may block inside
 construction or a poll for about a minute each. A failed sign can be retried
-without a connection event. See [timing](architecture.md#timing-and-recovery).
+without a connection event. See [timing](architecture.md#timing-and-recovery)
+and [workload stalls and process supervision](architecture.md#workload-stalls-and-process-supervision)
+for measured delays and recovery when the owner cannot run.
 
 On `Connected` the MQTT handshake succeeded. Subscription readiness is
 separate. On `Disconnected { reason }` the transport may reconnect as polling
