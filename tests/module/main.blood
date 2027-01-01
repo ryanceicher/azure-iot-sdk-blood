@@ -303,9 +303,9 @@ priv fn twins(mut c: azure_iot.ModuleClient) -> bool
 
 priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if mode == "input-boundaries" { return input_limits()? }
     if mode == "offline" { return offline()? }
     if mode == "methods" { return methods()? }
-    if mode == "input-boundaries" { return input_limits()? }
     let opts = azure_iot.Options {
         receive_inputs: mode != "twins" && mode != "timeout" &&
                         mode != "method-timeout" && mode != "on-demand",
