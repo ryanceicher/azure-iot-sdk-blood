@@ -8,11 +8,12 @@ RUFF ?= $(TOOLS)/bin/ruff
 BLOOD_TOOL := $(PYTHON) -I -B -W error tools/blood_toolchain.py
 PUBLICATION := $(PYTHON) -E -s -B -W error tools/publication.py
 
-.PHONY: setup-blood sync-blood-skill doctor blood-check repository-check
+.PHONY: setup-worktree setup-blood sync-blood-skill doctor blood-check repository-check
 .PHONY: help setup-tools install-hooks check docs-check repo-check tool-tests tools-check
 
 help:
 	@echo 'Requires Git 2.42+, Python 3.11+ with venv and GNU Make on Linux AMD64.'
+	@echo 'make setup-worktree  Provision a trusted topic checkout and its shared hooks'
 	@echo 'make setup-tools  Install pinned tooling in $(TOOLS)'
 	@echo 'make install-hooks  Enable local checks for this trusted clone and its worktrees'
 	@echo 'make setup-blood  Install or verify the pinned Linux AMD64 release'
@@ -22,6 +23,8 @@ help:
 	@echo 'make blood-check  Verify the toolchain and run a generated release application'
 	@echo 'make repo-check   Check staged files only'
 	@echo 'make docs-check   Check staged links, issue forms and the PR template'
+
+setup-worktree: setup-tools setup-blood sync-blood-skill install-hooks doctor
 
 setup-tools:
 	$(PYTHON) -m venv $(TOOLS)

@@ -37,4 +37,5 @@ The initial development target is Linux AMD64.
 | Docs, issue forms and PR format | `make docs-check` and [offline evidence parser](tools/pr_gate.py) |
 | Current PR description, reviewed head and linked issue | [PR evidence workflow](.github/workflows/pr-evidence.yml) and [event tests](tests/test_pr_workflow.py) |
 | Compiler, resources, skill and release smoke test | [Toolchain checks](tools/blood_toolchain.py) and `make blood-check` |
+| Automatic setup on fresh topic worktrees | [T3 configuration](t3.json), [base revision check](tools/worktree_setup.py) and [worktree tests](tests/test_worktrees.py) |
 | Scope, credible proof and review independence | [Maintainer judgment](MAINTAINERS.md) |

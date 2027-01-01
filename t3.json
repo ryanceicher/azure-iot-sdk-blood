@@ -1,0 +1,23 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Setup Worktree",
+      "command": "if base=$(git show-ref --verify --hash -- refs/remotes/origin/main) && guard=$(git --no-replace-objects cat-file blob \"$base:tools/worktree_setup.py\") && test -n \"$guard\"; then exec python3 -I -B -W error -c \"$guard\" \"$base\"; fi; echo 'Skipped automatic setup. Fetch origin/main and review the checkout before running make setup-worktree.' >&2; exit 1",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Doctor",
+      "command": "make doctor",
+      "icon": "configure"
+    },
+    {
+      "name": "Check",
+      "command": "make check",
+      "icon": "test"
+    }
+  ]
+}
