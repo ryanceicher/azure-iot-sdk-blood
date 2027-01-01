@@ -310,6 +310,24 @@ merge JSON or persist versions. `client.report(patch)` accepts a JSON object
 up to 128 KiB. Check `Event.Reported { id, status }` for the correlated
 backend status. Treat a 2xx result as success and inspect all others.
 
+### Interrupted twin operations
+
+A disconnect invalidates the version baseline. It does not by itself
+release a pending GET or report. Keep polling and match the original ID,
+including across a fresh or resumed session. A delayed response may
+complete that request. Ignore a stale snapshot even when its ID matches.
+A patch received before a valid baseline is a gap, even if its version
+is consecutive. Request a fresh snapshot before applying more patches.
+
+With the pinned MQTT backend and regular polling, the
+[GET and report deadlines](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L1233-L1267)
+are 60 and 300 seconds. The observed outcomes are `TwinFailed` for the
+read and `Reported` with status 408 for the report. A 408 alone cannot
+identify its source or prove the earlier patch was never applied. Check
+current state before retrying. The timers run inside the backend. A stalled poll or work queued before transmission can
+delay completion. Closing first can leave either ID in `unconfirmed`.
+See the [fault and timeout replay](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md#interrupted-twins).
+
 ## Shutdown
 
 Stop submitting work and poll until `pending() == 0` or the application's

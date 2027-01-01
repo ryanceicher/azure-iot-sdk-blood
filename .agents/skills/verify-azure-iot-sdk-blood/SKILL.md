@@ -72,3 +72,28 @@ The harness terminates child processes and releases listeners, sockets and
 temporary keys on exit. If interrupted, confirm the port is free and use
 only the run's own temporary directory for cleanup. Keep generated reports
 out of the index. Summarize evidence without payloads or credentials.
+
+## Interrupted twins
+
+After `make sdk-build`, run the six short cases in the regular SDK suite
+or select them explicitly. The separate slow case runs both real backend
+timers concurrently. Use a separate six-minute test budget after building.
+Its wall deadline is 340 seconds. This keeps the five-minute wait outside
+the ordinary PR job. Run the slow case for release evidence and on backend
+or ledger changes.
+
+```sh
+python3 -E -s -B tools/verify_edge.py \
+  --case twin-get-fresh --case twin-get-resumed --case twin-get-close \
+  --case twin-report-fresh --case twin-report-resumed --case twin-report-close
+python3 -E -s -B tools/verify_edge.py --case twin-deadlines
+```
+
+The interrupted cases drop a socket after receiving one explicit request.
+The peer sends a consecutive patch, stale snapshot, late replies and
+duplicates. The app checks operation IDs, count and byte reservations,
+then recovers with a snapshot, patch and report. Closing during the drop
+must leave the exact operation unconfirmed. The slow case withholds both
+responses, checks the GET failure first and the report status 408 second,
+then injects delayed replies during a successful read and report. Require
+a passed record for each requested case. Ordinary runs omit the slow case.
