@@ -58,12 +58,12 @@ replay the proof. Record who reviewed it, the full commit ID from
 a new push. Keep the record in the PR description so it can identify the final
 commit. A trivial change may explain why no separate review was needed on the
 `Reviewed by` line. Any tracking issue exception needs explicit maintainer
-permission. Only the maintainer can use the standalone line
+permission. Only the maintainer can submit or edit a waiver on their own PR. Use the standalone line
 `Issue exception approved by @ryanceicher —` followed by a specific reason.
 See [maintainer guidance](MAINTAINERS.md).
 
 Save a draft outside the worktree and check it offline with
-`python3 -I tools/pr_gate.py --head "$(git rev-parse HEAD)" < ../pr-body.md`.
+`.venv/tools/bin/python -I tools/pr_gate.py --head "$(git rev-parse HEAD)" < ../pr-body.md`.
 The parser checks structure. Reviewers judge the evidence and the change.
 
 Wait for required checks on the current head, resolve conversations, and

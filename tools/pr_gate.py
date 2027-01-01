@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+from markdown_it import MarkdownIt
+
 SECTIONS = ("Scope", "Before", "After", "Commands", "Independent review")
 ISSUE = re.compile(r"Closes #([1-9][0-9]{0,9})", re.I)
 MAINTAINER = "ryanceicher"
@@ -18,25 +20,44 @@ PLACEHOLDER = re.compile(
 )
 
 
+MARKDOWN = MarkdownIt("commonmark").enable("strikethrough")
+
+
 def visible_lines(body):
-    fence = ""
-    for raw in re.sub(r"<!--.*?(?:-->|$)", "", body, flags=re.S).splitlines():
-        line = raw.strip()
-        if fence:
-            if len(line) >= len(fence) and not line.strip(fence[0]):
-                fence = ""
-            else:
-                yield line, True
-            continue
-        if marker := re.match(r"^`{3,}|^~{3,}", line):
-            fence = marker[0]
-            continue
-        if not line or line.startswith(">") or raw.expandtabs(4).startswith("    "):
-            continue
-        line = re.sub(r"~~.*?~~", "", line).strip()
-        if re.search(r"</?[a-zA-Z][^>]*>", re.sub(r"`[^`]*`", "", line)):
+    """Read top-level sections and paragraphs, ignoring hidden reference definitions."""
+    tokens = MARKDOWN.parse(body)
+    for i, token in enumerate(tokens):
+        if token.type == "html_block" and not token.content.lstrip().startswith("<!--"):
             raise ValueError("Use visible Markdown without raw HTML for PR evidence")
-        yield line, False
+        if token.level != 0:
+            continue
+        if token.type == "fence":
+            for line in token.content.splitlines():
+                yield "code", line.strip()
+        if token.type == "heading_open":
+            yield "heading", tokens[i + 1].content if token.tag == "h2" else ""
+        if token.type != "paragraph_open":
+            continue
+        paragraph = tokens[i + 1]
+        lines = [""]
+        for part in paragraph.children:
+            if part.type in ("s_open", "s_close"):
+                raise ValueError("Remove struck-through evidence")
+            if part.type == "html_inline" and not part.content.startswith("<!--"):
+                raise ValueError("Use visible Markdown without raw HTML for PR evidence")
+            if part.type in ("hardbreak", "softbreak"):
+                lines.append("")
+            elif part.type == "text":
+                lines[-1] += part.content
+            elif part.type == "code_inline":
+                lines[-1] += f"`{part.content}`"
+        source = paragraph.content.splitlines()
+        raw = {line.strip() for line in source}
+        indented = {line.strip() for line in source if line.expandtabs(4).startswith("    ")}
+        for line in lines:
+            text = line.strip()
+            if text and text not in indented:
+                yield "plain" if text in raw else "formatted", text
 
 
 def meaningful(text, minimum=3):
@@ -51,22 +72,22 @@ def parse(body, head):
     links = []
     sections = {}
     current = None
-    for line, code in visible_lines(body):
-        if not code:
+    for kind, line in visible_lines(body):
+        if kind == "heading":
+            current = line
+            if current in SECTIONS:
+                if current in sections:
+                    raise ValueError(f"Use only one ## {current} section")
+                sections[current] = []
+            continue
+        if kind == "plain":
             if match := ISSUE.fullmatch(line):
                 links.append(int(match[1]))
                 continue
             if line.startswith(EXCEPTION) and meaningful(line.removeprefix(EXCEPTION)):
                 links.append(None)
                 continue
-            if re.match(r"^#{1,6}\s", line):
-                current = line[3:] if line.startswith("## ") else None
-                if current in SECTIONS:
-                    if current in sections:
-                        raise ValueError(f"Use only one ## {current} section")
-                    sections[current] = []
-                continue
-        if current in SECTIONS and (not code or current == "Commands"):
+        if current in SECTIONS and (kind != "code" or current == "Commands"):
             sections[current].append(line)
     if len(links) != 1:
         raise ValueError("Link one local issue on its own line with Closes #123")
@@ -97,7 +118,9 @@ def parse(body, head):
 def parse_event(event):
     pr = event["pull_request"]
     issue = parse(pr["body"] or "", pr["head"]["sha"])
-    if issue is None and pr["user"]["login"] != MAINTAINER:
+    if issue is None and (
+        pr["user"]["login"] != MAINTAINER or event["sender"]["login"] != MAINTAINER
+    ):
         raise ValueError("Only the maintainer can record a tracking issue exception")
     return issue
 

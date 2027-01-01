@@ -7,7 +7,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pr_gate import SECTIONS, parse
+from pr_gate import MARKDOWN, SECTIONS, parse, visible_lines
 from repo import git, staged_paths
 
 REPORT = "https://github.com/ryanceicher/azure-iot-sdk-blood/security/advisories/new"
@@ -24,12 +24,26 @@ def staged(name):
 
 
 def markdown(text):
-    """Extract inline links and ordinary Markdown heading anchors outside code."""
-    clean = re.sub(r"<!--.*?-->|^```.*?^```[ \t]*$", "", text, flags=re.S | re.M)
-    clean = re.sub(r"`[^`\n]*`", "", clean)
-    links = re.findall(r"\]\(([^)\s]+)\)", clean)
-    headings = re.findall(r"^#{1,6}\s+(.+)$", clean, flags=re.M)
-    anchors = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in headings}
+    tokens = MARKDOWN.parse(text)
+    links, anchors = [], set()
+    for i, token in enumerate(tokens):
+        if token.type != "inline":
+            continue
+        for part in token.children:
+            if part.type == "link_open":
+                links.append(part.attrGet("href"))
+            elif part.type == "image":
+                links.append(part.attrGet("src"))
+        if tokens[i - 1].type == "heading_open":
+            title = "".join(
+                part.content for part in token.children if part.type in ("text", "code_inline")
+            )
+            base = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+            anchor, n = base, 0
+            while anchor in anchors:
+                n += 1
+                anchor = f"{base}-{n}"
+            anchors.add(anchor)
     return links, anchors
 
 
@@ -84,11 +98,11 @@ def check_forms():
 
 
 def check_template(body):
-    if re.findall(r"^## (.*)$", body, flags=re.M) != list(SECTIONS):
+    visible = list(visible_lines(body))
+    if [line for kind, line in visible if kind == "heading"] != list(SECTIONS):
         raise ValueError("Align the PR template sections with the evidence parser")
-    if not all(
-        label in body for label in ("Closes #", "Reviewed by ", "Reviewed head ", "Outcome ")
-    ):
+    lines = {line for kind, line in visible if kind in ("plain", "formatted")}
+    if "Closes #" not in body or not {"Reviewed by", "Reviewed head", "Outcome"} <= lines:
         raise ValueError("Restore issue and review instructions in the PR template")
     try:
         parse(body, "0" * 40)

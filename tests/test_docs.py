@@ -84,3 +84,17 @@ class DocumentationTests(GitFixture):
                 self.check(error)
                 self.stage(name, original)
                 self.check()
+
+    def test_reference_links_titles_and_headings_with_code(self):
+        for body in ('[see](absent.md "Missing")', "[see][missing]\n\n[missing]: absent.md"):
+            with self.subTest(body=body):
+                self.stage("README.md", (body + "\n").encode())
+                self.check("missing file")
+        self.stage("README.md", b"# Run `make check`\n\n[Jump](#run-make-check)\n")
+        self.check()
+
+    def test_hidden_template_heading_is_missing(self):
+        name = ".github/pull_request_template.md"
+        data = (self.root / name).read_bytes()
+        self.stage(name, data.replace(b"## Before", b"<!--\n## Before\n-->"))
+        self.check("template sections")

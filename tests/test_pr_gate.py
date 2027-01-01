@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +36,16 @@ class EvidenceTests(unittest.TestCase):
     def check(self, body, *, valid=False):
         sentinel = "opaque-private-text"
         result = subprocess.run(
-            [sys.executable, "-I", "-B", "-W", "error", ROOT / "tools/pr_gate.py", "--head", HEAD],
+            [
+                ROOT / ".venv/tools/bin/python",
+                "-I",
+                "-B",
+                "-W",
+                "error",
+                ROOT / "tools/pr_gate.py",
+                "--head",
+                HEAD,
+            ],
             input=f"{body}\n<!-- {sentinel} -->\n",
             capture_output=True,
             text=True,
@@ -122,9 +130,16 @@ class EvidenceTests(unittest.TestCase):
             pr = {"body": body, "head": {"sha": HEAD}, "user": {"login": login}}
             with self.subTest(login=login, expected=expected), tempfile.TemporaryDirectory() as tmp:
                 event = Path(tmp) / "event.json"
-                event.write_text(json.dumps({"pull_request": pr}))
+                event.write_text(json.dumps({"pull_request": pr, "sender": {"login": login}}))
                 result = subprocess.run(
-                    [sys.executable, "-I", "-B", ROOT / "tools/pr_gate.py", "--event", event],
+                    [
+                        ROOT / ".venv/tools/bin/python",
+                        "-I",
+                        "-B",
+                        ROOT / "tools/pr_gate.py",
+                        "--event",
+                        event,
+                    ],
                     capture_output=True,
                     text=True,
                 )
@@ -134,3 +149,59 @@ class EvidenceTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 1, result)
                     self.assertEqual(result.stdout, "")
+
+    def test_reference_definitions_cannot_hide_evidence(self):
+        self.check(
+            EXAMPLE.replace(
+                "The base accepted a forced report.",
+                "[before]: # (The base accepted a forced report.)",
+            )
+        )
+        self.check(EXAMPLE.replace(ISSUE, "[issue]: # (\n" + ISSUE + "\n)"))
+        self.check(EXAMPLE.replace("Reviewed by", "[review]: # (\nReviewed by") + ")\n")
+
+    def test_non_maintainer_edit_cannot_add_a_waiver(self):
+        reason = "Issue exception approved by @ryanceicher — documented reason for this change"
+        pr = {
+            "body": EXAMPLE.replace(ISSUE, reason),
+            "head": {"sha": HEAD},
+            "user": {"login": "ryanceicher"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / "edit.json"
+            event.write_text(
+                json.dumps(
+                    {"action": "edited", "sender": {"login": "someone-else"}, "pull_request": pr}
+                )
+            )
+            result = subprocess.run(
+                [
+                    ROOT / ".venv/tools/bin/python",
+                    "-I",
+                    ROOT / "tools/pr_gate.py",
+                    "--event",
+                    event,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, "")
+
+    def test_completed_real_template(self):
+        body = (ROOT / ".github/pull_request_template.md").read_text()
+        replacements = [
+            "Closes #123",
+            "Keep reports out of version control.",
+            "The base accepted a forced report.",
+            "The new gate rejected the report.",
+            "`make check`",
+            "Independent reviewer",
+            HEAD,
+            "Verified both negative and positive cases.",
+        ]
+        for value in replacements:
+            start = body.index("<!--")
+            end = body.index("-->", start) + 3
+            body = body[:start] + value + body[end:]
+        self.check(body, valid=True)
