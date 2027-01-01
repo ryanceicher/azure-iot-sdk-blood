@@ -64,7 +64,11 @@ See [maintainer guidance](MAINTAINERS.md).
 
 Save a draft outside the worktree and check it offline with
 `.venv/tools/bin/python -I tools/pr_gate.py --head "$(git rev-parse HEAD)" < ../pr-body.md`.
-The parser checks structure. Reviewers judge the evidence and the change.
+The parser checks structure. The [PR evidence workflow](.github/workflows/pr-evidence.yml)
+uses the base branch parser and verifies the linked issue on GitHub. A PR
+number or transferred issue will fail. After editing the description, wait for
+the new check. Rerunning an older event uses the old description. Reviewers
+judge the evidence and the change.
 
 Wait for required checks on the current head, resolve conversations, and
 merge through GitHub. Every contribution is subject to the
