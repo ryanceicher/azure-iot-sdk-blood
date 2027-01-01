@@ -67,9 +67,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             require(request["payload"] == json.loads(body), "wrong boundary value")
             self.reply(200, b'{"status":200,"payload":' + body + b"}")
         elif name.startswith("envelope"):
+            case = int(name.removeprefix("envelope"))
+            if case == 4:
+                require(
+                    request["payload"] == json.loads(boundary_string(131072)), "wrong large request"
+                )
+                self.reply(413, b'{"error":"too large"}')
+                return
             require(request["payload"] is None, "unexpected payload")
             data = b'{"status":200,"payload":null}'
-            case = int(name.removeprefix("envelope"))
             if case == 0:
                 data = b'{"status":200,"payload":' + boundary_string(131073) + b"}"
             if 1 <= case <= 3:

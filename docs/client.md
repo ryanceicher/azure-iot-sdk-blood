@@ -134,12 +134,17 @@ an operation is accepted, its result releases its slot and byte reservation.
 | Named output | 128 | `InvalidOutput`. An empty name also fails. Use `send` for the default. |
 | Input body, metadata, property count | 262144, 16384, 64 | Any excess latched `Overflow`, withheld PUBACK and required reopening. |
 | Reported patch or GET result | 131072 | `TooLarge` for a patch. An oversized reply completed the GET with `TwinFailed`. |
+| Watched desired patch | 131072 | `Overflow` requires closing and reopening for a new snapshot. |
 | Method name for invocation or receipt | 100, 128 | `InvalidMethodName` on invocation. The receiver answered 400. |
 | Method JSON, either direction | 131072 | `TooLarge` for an argument or reply. The receiver answered 413 for an oversized argument. An oversized result produced `MethodFailed` with `InvalidResponse`. |
 | Complete HTTPS response body | 132096 | `InvalidResponse` even for a small result with too much surrounding whitespace. |
 
 JSON limits count the original UTF-8, including quotes and escape sequences.
-The invocation reservation includes the target path, serialized request and
+A 245760-byte body with all 16384 framed metadata bytes fits exactly.
+One more body byte fails locally. The synthetic gateway also rejects a
+locally accepted 131072-byte method argument with HTTP 413. This returns
+`MethodFailed` with `Gateway { status: 413 }`, frees its reservation and
+allows another call. The invocation reservation includes the target path, serialized request and
 132096 bytes for the response. The inbound reply tests correct invalid or
 oversized replies before using the same token. The input tests see PUBACK
 for the two accepted values, then recover by reopening a client.

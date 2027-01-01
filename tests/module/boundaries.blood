@@ -128,17 +128,20 @@ priv fn call_limits(mut c: azure_iot.ModuleClient, port: u32)
         }
         empty_ledger(c)
     }
-    for i in 0..5 {
+    for i in 0..6 {
         let name = "envelope$i"
-        let id = c.invoke(target, name, "null", opts)?
-        queued(c, id, 19 + i, 4 + 85 + name.len() + 4 + 132096)
+        let arg = if i == 4 { json_string(131072) } else { "null" }
+        let id = c.invoke(target, name, arg, opts)?
+        queued(c, id, 19 + i, 4 + 85 + name.len() + arg.len() + 132096)
         match at_limit(mut c)? {
             .MethodResult { id: got, status, payload } => {
                 assert got == id && status == 200 && payload == "null"
-                assert i == 1 || i == 2 || i == 4
+                assert i == 1 || i == 2 || i == 5
             },
             .MethodFailed { id: got, reason } => {
-                assert got == id && reason == .InvalidResponse && (i == 0 || i == 3)
+                assert got == id
+                if i == 4 { assert reason == .Gateway { status: 413 } }
+                else { assert reason == .InvalidResponse && (i == 0 || i == 3) }
             },
             _ => fail .NativeFailure,
         }
@@ -158,7 +161,12 @@ priv fn boundaries(port: u32) -> bool
     message_limits(mut c)?
     patch_limits(mut c)?
     call_limits(mut c, port)?
-    check_send(mut c, "", azure_iot.Message { body: [42] }, 24, 6, false)?
+    for i in 0..3 {
+        let field = azure_iot.Property { key: "v", value: std.text.repeat("%", 16376) }
+        let msg = azure_iot.Message { body: Vec.filled(245759 + i, 42), properties: [field] }
+        check_send(mut c, "", msg, i + 25, 262143 + i, i == 2)?
+    }
+    check_send(mut c, "", azure_iot.Message { body: [42] }, 27, 6, false)?
     for i in 0..3 {
         let .Method { request } = at_limit(mut c)? else { fail .NativeFailure }
         if i < 2 {
@@ -174,9 +182,36 @@ priv fn boundaries(port: u32) -> bool
     report.error.is_none() && report.unconfirmed.is_empty() && report.unread.is_empty()
 }
 
+priv fn desired_limits() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    for round in 0..2 {
+        let c = azure_iot.from_environment(azure_iot.Options { watch_twin: true })?
+        errdefer azure_iot.close_quiet(move c)
+        let .Connected = at_limit(mut c)? else { fail .NativeFailure }
+        let .Twin { id, update } = at_limit(mut c)? else { fail .NativeFailure }
+        assert id.is_none() && update.sequence == .Snapshot && update.version == 1 + round
+        if round == 0 {
+            for i in 0..2 {
+                let .Twin { id: request, update: patch } = at_limit(mut c)? else { fail .NativeFailure }
+                assert request.is_none() && patch.version == 2 + i && patch.sequence == .Next
+                assert patch.kind == .Patch && patch.json.len() == 131071 + i
+            }
+            let .Overflow = at_limit(mut c)? else { fail .NativeFailure }
+            assert (try c.get_twin()) == .Err(.ReopenRequired)
+        }
+        empty_ledger(c)
+        let result = azure_iot.close(move c)
+        if result.error.is_some() || !result.unconfirmed.is_empty() || !result.unread.is_empty() {
+            return false
+        }
+    }
+    true
+}
+
 // Refusing input latches overflow. Each subsequent row starts a new client.
 priv fn input_limits() -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if !desired_limits()? { return false }
     for row in 0..4 {
         let c = azure_iot.from_environment(azure_iot.Options { receive_inputs: true })?
         errdefer azure_iot.close_quiet(move c)

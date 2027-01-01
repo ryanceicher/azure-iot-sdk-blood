@@ -222,6 +222,22 @@ def overflow(lab, app):
 
 def input_boundaries(lab, app):
     with lab.run(app, "input-boundaries") as child:
+        for version in (1, 2):
+            with lab.accept() as peer:
+                peer.connack()
+                snapshot = json.dumps({"desired": {"$version": version}}).encode()
+                twin_request(peer, GET, 200, snapshot)
+                if version == 1:
+                    while DESIRED + "#" not in peer.subscriptions:
+                        require(peer.receive() is None, "unexpected twin request")
+                    for i in range(3):
+                        data = json.dumps({"$version": i + 2}).encode().ljust(131071 + i)
+                        peer.publish(DESIRED + "?$version=" + str(i + 2), data)
+                try:
+                    while True:
+                        require(peer.receive() is None, "unexpected publication on twin close")
+                except (EOFError, ConnectionResetError):
+                    pass
         for row in range(3):
             with lab.accept() as peer:
                 peer.ready()
@@ -276,8 +292,10 @@ def boundaries(lab, app):
             data = json.dumps({"desired": {"$version": version}}).encode()
             twin_request(peer, GET, 200, data.ljust(size))
         # The client publishes only after the last HTTPS result has drained.
+        for size in (245759, 245760):
+            peer.ack(output(peer, b"*" * size, {"v": "%" * 16376}))
         peer.ack(output(peer, b"*", {}))
-        require(server.requests == 7, "wrong number of accepted method calls")
+        require(server.requests == 8, "wrong number of accepted method calls")
         for size in (127, 128):
             payload = boundary_string(131071 + size - 127)
             call(peer, "r" * size, size, payload)
