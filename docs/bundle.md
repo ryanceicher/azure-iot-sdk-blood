@@ -70,12 +70,21 @@ able to change all the files can generate consistent checksums.
 GitHub's automatic tag archives have different contents and hashes.
 
 From the download directory set `rev` to the independently reviewed SHA.
-Use CPython 3.11–3.14 and GNU coreutils. The verifier needs neither Git
+Set `expected_sums` to the independently approved lowercase SHA-256 of
+`SHA256SUMS`. Use CPython 3.11–3.14, GNU coreutils and `cmp`.
+The verifier needs neither Git
 nor the producer checkout. A detached `SHA256SUMS.sig` can accompany
 these downloads. Its authenticity must be checked separately.
 
 ```sh
 set -eu
+test "$(sha256sum SHA256SUMS)" = "$expected_sums  SHA256SUMS"
+(
+  list=$(mktemp)
+  trap 'rm -f -- "$list"' EXIT
+  sha256sum azure_iot-0.1.0-source.tar.gz manifest.json verify_bundle.py >"$list"
+  cmp "$list" SHA256SUMS
+)
 sha256sum --strict --check SHA256SUMS
 destination=$(mktemp -d)
 python3 -I -B verify_bundle.py --tag v0.1.0 --revision "$rev" \
