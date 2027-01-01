@@ -1,0 +1,89 @@
+namespace exercise
+
+// A PUBACK timeout is a local teardown, distinct from a broken socket.
+// Keep the owner alive and prove each recovered subscription at the API.
+priv fn subscription_recovery(mut c: azure_iot.ModuleClient, mode: str) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let drop = mode == "subscription-reconnect"
+    let timer = std.time.Timer.start()
+    let sessions: u64 = 0
+    let disconnected = false
+    let original: Option<azure_iot.OperationId> = .None
+    let sent: Option<azure_iot.OperationId> = .None
+    let read: Option<azure_iot.OperationId> = .None
+    let echo: Option<azure_iot.OperationId> = .None
+    let first_done = false
+    let delivered = false
+    let snapshot = false
+    let patch = false
+    let ping = false
+    let input: Vec<u8> = []
+    while timer.elapsed_ms() < 145000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected => {
+                sessions += 1
+                if sessions == 2 {
+                    assert disconnected && first_done
+                    sent = .Some(c.send(azure_iot.Message { body: std.bytes.of_str("recovered") })?)
+                    if mode == "timeout-resumed" { read = .Some(c.get_twin()?) }
+                } else { assert sessions == 1 }
+            },
+            .Disconnected { reason } => {
+                assert sessions == 1 && first_done && !disconnected
+                assert drop || reason == .CommunicationError
+                disconnected = true
+            },
+            .Twin { id, update } => {
+                if sessions == 1 {
+                    assert original.is_none() && id.is_none()
+                    assert update.sequence == .Snapshot && update.version == 1
+                    original = .Some(c.send(azure_iot.Message { body: [0, 42, 255] })?)
+                } else if update.kind == .Full {
+                    assert !snapshot && id == read
+                    assert update.sequence == .Snapshot && update.version == 2
+                    snapshot = true
+                } else {
+                    assert snapshot && !patch && id.is_none()
+                    assert update.sequence == .Next && update.version == 3
+                    patch = true
+                }
+            },
+            .Delivery { id, outcome } => {
+                if original == .Some(id) {
+                    assert !first_done && c.pending() == 0 && c.pending_bytes() == 0
+                    assert outcome == (if drop { .Acknowledged } else { .TimedOut })
+                    first_done = true
+                } else if sent == .Some(id) {
+                    assert !delivered && outcome == .Acknowledged
+                    delivered = true
+                } else {
+                    return echo == .Some(id) && outcome == .Acknowledged &&
+                        c.pending() == 0 && c.pending_bytes() == 0
+                }
+            },
+            .Input { name, message, .. } => {
+                assert name == "input1"
+                if sessions == 1 {
+                    assert drop && first_done && message.body == std.bytes.of_str("drop")
+                } else {
+                    assert input.is_empty() && message.body.len() == 256 && echo.is_none()
+                    input = move message.body
+                }
+            },
+            .Method { request } => {
+                assert !drop && sessions == 2 && !ping && request.name == "ping"
+                c.respond(request, 200)?
+                ping = true
+            },
+            _ => return false,
+        }
+        if delivered && patch && (drop || ping) && !input.is_empty() && echo.is_none() {
+            echo = .Some(c.send(azure_iot.Message { body: input.clone() })?)
+        }
+    }
+    false
+}

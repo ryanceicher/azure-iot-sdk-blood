@@ -1,0 +1,21 @@
+--- a/iothub_client/src/iothubtransport_mqtt_common.c
++++ b/iothub_client/src/iothubtransport_mqtt_common.c
+@@ -2115,2 +2115,18 @@
+                         transport_data->currPacketState = CONNACK_TYPE;
++                        // A local PUBACK timeout bypasses processErrorCallback.
++                        // Only the transport sees the CONNACK session-present bit.
++                        if (!connack->isSessionPresent)
++                        {
++                            if (transport_data->topic_InputQueue != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_INPUT_QUEUE_TOPIC;
++                            if (transport_data->topic_DeviceMethods != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_DEVICE_METHOD_TOPIC;
++                            if (transport_data->topic_GetState != NULL)
++                            {
++                                transport_data->twin_resp_sub_recv = false;
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_GET_REPORTED_STATE_TOPIC;
++                            }
++                            if (transport_data->topic_NotifyState != NULL)
++                                transport_data->topics_ToSubscribe |= SUBSCRIBE_NOTIFICATION_STATE_TOPIC;
++                        }
+                         transport_data->isRecoverableError = true;

@@ -102,8 +102,16 @@ deadline is cooperative. MQTT replies are QoS 0 and are never replayed.
 
 On disconnect the adapter releases queued calls before reserving room for
 the connection event. The pinned [telemetry timeout path](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2489-L2520)
-can reconnect without restoring subscription flags. After the next CONNACK
-the adapter resets the method registration to force a new SUBSCRIBE.
+can reconnect without restoring subscription flags. The native build applies
+a [local transport patch](../tools/restore-topics.patch) to the disposable
+pinned source. Only that layer can inspect CONNACK's session-present bit.
+On a fresh session it schedules the existing input, twin reply, desired
+patch and method filters and waits for a new twin response SUBACK before
+sending pending reads. A resumed session retains the broker's filters and
+any already scheduled work. No callback registration is toggled. The patch
+digest is part of the local build stamp. Move an old `dist/native/sdk`
+aside and run `make setup-native` again when the stamp changes. Recheck
+this patch on a pin update and remove it when upstream covers both paths.
 
 The broker can restore subscriptions after a crash. On graceful close we
 request a method unsubscribe. When methods are disabled we copy the pinned

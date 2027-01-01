@@ -59,7 +59,7 @@ struct Client {
     size_t method_count;
     size_t count, bytes;
     uint64_t next_connect_step_ns;
-    bool connected, rearm_methods;
+    bool connected;
     // Once we withhold a PUBACK, never ACK a later input on this session.
     bool overflow, notified, closing;
     // One reserved result slot per accepted operation, outside the RX budget.
@@ -348,8 +348,6 @@ static void delivered(IOTHUB_CLIENT_CONFIRMATION_RESULT result, void *context) {
     Event *event = context;
     if (event->owner->closing)
         return;
-    if (result == IOTHUB_CLIENT_CONFIRMATION_MESSAGE_TIMEOUT && event->owner->options.method_seconds)
-        event->owner->rearm_methods = true;
     event->info.status = result == IOTHUB_CLIENT_CONFIRMATION_OK                ? 0
                          : result == IOTHUB_CLIENT_CONFIRMATION_MESSAGE_TIMEOUT ? 1
                                                                                 : 2;
@@ -482,15 +480,6 @@ int32_t biot_work(Client *c) {
         c->next_connect_step_ns = ns + 100000000; // 100 ms, no sleep
     }
     IoTHubClientCore_LL_DoWork(c->ll);
-    // The pinned transport reconnects after a PUBACK timeout without
-    // restoring its topic flags. Reset the registration after CONNACK,
-    // outside the callback, so a fresh session gets a real SUBSCRIBE.
-    if (c->rearm_methods && c->connected) {
-        if (IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, NULL, NULL) ||
-            IoTHubClientCore_LL_SetDeviceMethodCallback_Ex(c->ll, method, c))
-            return 2;
-        c->rearm_methods = false;
-    }
     return c->overflow ? 1 : 0;
 }
 

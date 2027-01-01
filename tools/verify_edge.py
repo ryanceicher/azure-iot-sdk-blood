@@ -182,28 +182,83 @@ def no_retry(lab, app):
         finish(child, timeout=10)
 
 
-def send_timeout(lab, app, recover=False):
-    mode = "method-timeout" if recover else "timeout"
-    with lab.run(app, mode) as child, lab.accept() as peer:
-        if recover:
-            method_session(peer)
-        else:
+def retransmission(peer, mid):
+    peer.sock.settimeout(75)
+    resent = output(peer, b"\x00*\xff", {}, duplicate=True)
+    require(resent == mid, "retransmission changed packet ID")
+
+
+def send_timeout(lab, app):
+    with lab.run(app, "timeout") as child, lab.accept() as peer:
+        peer.connack()
+        retransmission(peer, output(peer, b"\x00*\xff", {}))
+        require(not peer.subscriptions, "send-only client subscribed")
+        finish(child, timeout=80)
+
+
+def subscription_recovery(lab, app, *, drop=False, resumed=False):
+    # The ordinary-drop control opts out of methods. Both real timeouts
+    # retain the same client and all four topic filters across the disconnect.
+    mode = "subscription-reconnect" if drop else "timeout-resumed" if resumed else "method-timeout"
+    expected = {INPUTS, TWIN_RES + "#", DESIRED + "#"}
+    if not drop:
+        expected.add(METHODS + "#")
+    with lab.run(app, mode) as child:
+        with lab.accept() as peer:
             peer.connack()
-        mid = output(peer, b"\x00*\xff", {})
-        peer.sock.settimeout(75)
-        resent = output(peer, b"\x00*\xff", {}, duplicate=True)
-        expected = {METHODS + "#"} if recover else set()
-        require(
-            resent == mid and peer.subscriptions == expected, "unexpected retry or subscription"
-        )
-        if recover:
-            # The transport tears itself down locally. The new broker session
-            # has no remembered subscriptions and must see another SUBSCRIBE.
-            with lab.accept(timeout=75) as fresh:
-                method_session(fresh, rearm=True)
+            twin_request(peer, GET, 200, b'{"desired":{"$version":1}}')
+            first = output(peer, b"\x00*\xff", {})
+            require(peer.subscriptions == expected, "incorrect original filters")
+            if drop:
+                peer.ack(first)
+                # Fence the ordinary drop after the ACK using an ordered input.
+                peer.input(b"drop", SOURCE, mid=6)
+                while not peer.acks:
+                    require(peer.receive() is None, "unexpected send before drop")
+                require(peer.acks == [6], "control input not acknowledged")
+            else:
+                retransmission(peer, first)
+                # Wait for the client's real timeout before closing this socket.
+                try:
+                    while True:
+                        require(peer.receive() is None, "unexpected send before timeout")
+                except (EOFError, ConnectionResetError):
+                    pass
+            require(peer.stats["subscription_filters"] == len(expected), "repeated initial filter")
+        with lab.accept(timeout=12) as fresh:
+            if resumed:
+                fresh.subscriptions.update(expected)
+            fresh.connack(resumed=resumed)
+            sent = read = False
+            while not (sent and read):
+                topic, body, mid = fresh.publication()
+                if topic == TELEMETRY:
+                    require(not sent and body == b"recovered" and mid, "bad new telemetry")
+                    fresh.ack(mid)
+                    sent = True
+                else:
+                    path, rid = topic.split("?$rid=")
+                    require(
+                        path == GET and rid.isdecimal() and not body and not read, "bad twin read"
+                    )
+                    require(TWIN_RES + "#" in fresh.subscriptions, "missing twin replies")
+                    if mid:
+                        fresh.ack(mid)
+                    fresh.publish(TWIN_RES + "200/?$rid=" + rid, b'{"desired":{"$version":2}}')
+                    read = True
+            require(fresh.subscriptions == expected, "incorrect recovered filters")
+            fresh.input(BODY, SOURCE)
+            fresh.publish(DESIRED + "?$version=3", b'{"$version":3}')
+            if not drop:
                 call(fresh, "ping", "recovered")
                 reply(fresh, "recovered", 200, b"null")
-        finish(child, timeout=80)
+            fresh.ack(output(fresh, BODY, {}))
+            require(fresh.acks == [7], "missing or duplicate recovered input ACK")
+            require(
+                fresh.stats["subscription_filters"] == (0 if resumed else len(expected)),
+                "unnecessary subscription",
+            )
+            finish(child)
 
 
 def overflow(lab, app):
@@ -323,11 +378,8 @@ def method_unsubscribe(peer):
     return data[:2]
 
 
-def method_session(peer, rearm=False):
+def method_session(peer):
     peer.connack()
-    if rearm:
-        packet_id = method_unsubscribe(peer)
-        peer.sock.sendall(b"\xb0\x02" + packet_id)
     while METHODS + "#" not in peer.subscriptions:
         require(peer.receive() is None, "unexpected publication before method subscription")
     require(INPUTS not in peer.subscriptions, "method-only client subscribed to inputs")
@@ -563,7 +615,12 @@ SCENARIOS = {
     "invoke-close": (invoke_close, "exercise"),
     "invoke-paused": (invoke_paused, "exercise"),
     "method-opt-out": (method_opt_out, "exercise"),
-    "method-timeout": (lambda lab, app: send_timeout(lab, app, True), "exercise"),
+    "method-timeout": (subscription_recovery, "exercise"),
+    "subscription-reconnect": (
+        lambda lab, app: subscription_recovery(lab, app, drop=True),
+        "exercise",
+    ),
+    "timeout-resumed": (lambda lab, app: subscription_recovery(lab, app, resumed=True), "exercise"),
     "methods": (methods, "methods"),
     "method-limits": (method_limits, "exercise"),
     "method-reconnect": (method_reconnect, "exercise"),
@@ -621,7 +678,12 @@ def verify(binaries, scenarios):
         for name in scenarios:
             test, program = SCENARIOS[name]
             app = binaries[program]
-            timeout = {"restart": 100, "timeout": 155, "method-timeout": 155}.get(name, 30)
+            timeout = {
+                "restart": 100,
+                "timeout": 155,
+                "method-timeout": 155,
+                "timeout-resumed": 155,
+            }.get(name, 30)
             result = results[name] = {
                 "evidence": "simulated",
                 "status": "failed",
