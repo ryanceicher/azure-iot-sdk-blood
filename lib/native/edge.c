@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW };
 enum { MAX_MESSAGE = 256 * 1024, MAX_TWIN = 128 * 1024, MAX_META = 16384, MAX_PROPERTIES = 64 };
@@ -40,6 +41,8 @@ struct Client {
     Settings options;
     Event *head, *tail;
     size_t count, bytes;
+    uint64_t next_connect_step_ns;
+    bool connected;
     // Once we withhold a PUBACK, never ACK a later input on this session.
     bool overflow, notified, closing;
     // One reserved result slot per accepted operation, outside the RX budget.
@@ -143,8 +146,12 @@ fail:
 
 static void changed(IOTHUB_CLIENT_CONNECTION_STATUS state,
                     IOTHUB_CLIENT_CONNECTION_STATUS_REASON reason, void *context) {
-    Event *event = incoming(
-        context, state == IOTHUB_CLIENT_CONNECTION_AUTHENTICATED ? CONNECTED : DISCONNECTED, 0, 0);
+    Client *c = context;
+    bool connected = state == IOTHUB_CLIENT_CONNECTION_AUTHENTICATED;
+    if (connected != c->connected)
+        c->next_connect_step_ns = 0;
+    c->connected = connected;
+    Event *event = incoming(c, connected ? CONNECTED : DISCONNECTED, 0, 0);
     if (event) {
         event->info.status = (int32_t)reason;
         enqueue(event);
@@ -290,6 +297,17 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
 int32_t biot_work(Client *c) {
     if (c->overflow)
         return 1;
+    // A failed sign happens before the LL retry policy starts. Without a
+    // floor every poll can make another synchronous workload request.
+    if (!c->connected) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now))
+            return 2;
+        uint64_t ns = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+        if (ns < c->next_connect_step_ns)
+            return 0;
+        c->next_connect_step_ns = ns + 100000000; // 100 ms, no sleep
+    }
     IoTHubModuleClient_LL_DoWork(c->ll);
     return 0;
 }

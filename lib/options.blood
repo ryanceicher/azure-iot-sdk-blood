@@ -22,8 +22,9 @@ pub enum Error {
 @derive(Copy, Eq, Show)
 pub enum Retry { None, ExponentialWithJitter }
 
-/// A session uses MQTT over TLS on TCP port 8883. Inputs and desired updates
-/// are opt-in so a send-only client never accepts routed inputs inadvertently.
+/// A session uses MQTT over TLS on TCP port 8883. Receiving inputs and
+/// unsolicited twin events is opt-in. Explicit twin operations can cause
+/// internal subscriptions even when unsolicited events are disabled.
 @derive(Copy)
 pub struct Options {
     pub receive_inputs: bool = false,

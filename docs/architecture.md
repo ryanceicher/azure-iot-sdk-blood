@@ -97,6 +97,15 @@ synthetic digest. It demonstrates the call path and use of the response.
 Live authorization, long-running SAS renewal and trust rotation remain
 unverified. Close and reopen to retrieve a new trust bundle.
 
+The C SDK marks a [connection attempt](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L2731-L2787)
+only after signing succeeds. A failed signer can therefore receive a request
+on every work step before transport retry policy applies. The adapter uses
+a monotonic clock to space unauthenticated steps by 100 ms, starting with
+one immediate attempt. Queued results, connected work and teardown bypass
+this limit. The trade-off is a few extra steps of startup latency. The
+signer tests check both the request count under persistent failure and a
+successful exchange after three HTTP 500 responses.
+
 The [MQTT implementation](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L46-L65)
 has separate clocks. Their enforcement depends on continued polling and
 transport state. They do not bound time spent waiting in a local queue.

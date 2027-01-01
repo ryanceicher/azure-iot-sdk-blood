@@ -52,8 +52,12 @@ class Workload(http.server.BaseHTTPRequestHandler):
         require(unquote(resource) == HUB + "/" + PREFIX.rstrip("/"), "wrong signing scope")
         require(time.time() < int(expiry) <= time.time() + 86400, "invalid token expiry")
         self.server.sign_requests += 1
-        self.server.signatures.add((unquote(resource), expiry))
-        self.reply({"digest": DIGEST}, self.server.sign_status)
+        status = self.server.sign_status
+        if self.server.sign_requests <= self.server.fail_first_signs:
+            status = 500
+        if status == 200:
+            self.server.signatures.add((unquote(resource), expiry))
+        self.reply({"digest": DIGEST}, status)
 
     def reply(self, obj, status):
         data = json.dumps(obj).encode()
@@ -175,6 +179,7 @@ def laboratory():
             server.failed = False
             server.trust_requests = 0
             server.sign_requests = 0
+            server.fail_first_signs = 0
             server.trust_status = server.sign_status = 200
             server.signatures = set()
             lab = Lab(folder, s, server)

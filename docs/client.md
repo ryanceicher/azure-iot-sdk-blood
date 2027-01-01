@@ -76,7 +76,8 @@ revision. Use the same Clang and LLD pair as [the doctor](toolchain.md).
 Provide `std.sys.Host` and `azure_iot.Edge` at the application boundary.
 `azure_iot.from_environment()` returns a linear `ModuleClient`. Pass
 `azure_iot.Options { receive_inputs: true, watch_twin: true }` to opt into
-both subscriptions. Each is off by default. There is no callback thread.
+inputs and unsolicited twin events. Each is off by default. There is no
+callback thread.
 
 | Required environment value | Accepted form |
 | --- | --- |
@@ -97,7 +98,10 @@ constructor, including trust retrieval.
 
 A successful constructor has not yet connected. Use `client.poll()` regularly.
 It returns one owned event or `.None`. It serves queued events first, otherwise
-advances the backend once. The example waits 5 ms after an idle step and
+advances the backend at most once. While disconnected, the first step runs
+immediately and subsequent steps are spaced at least 100 ms apart to limit
+workload requests. The adapter never sleeps to enforce this interval.
+The example waits 5 ms after an idle step and
 checks a 15 s caller deadline between steps. Workload calls may block inside
 construction or a poll for about a minute each. A failed sign can be retried
 without a connection event. See [timing](architecture.md#timing-and-recovery).
@@ -105,7 +109,9 @@ without a connection event. See [timing](architecture.md#timing-and-recovery).
 On `Connected` the MQTT handshake succeeded. Subscription readiness is
 separate. On `Disconnected { reason }` the transport may reconnect as polling
 continues. `retry` defaults to `.ExponentialWithJitter`. `.None` disables
-transport retries after the initial connection attempt. `retry_seconds`
+transport retries after the initial connection attempt. Signing can fail
+before that attempt, so continued polling can retry signing under either
+policy. `retry_seconds`
 defaults to zero for no overall retry limit and accepts up to 4294967295.
 `connect_seconds` bounds the backend CONNACK wait, defaults to 30 and
 accepts 1–65535. Neither is an end-to-end send timeout.
@@ -160,7 +166,10 @@ slots allow terminal results to survive pressure on incoming events.
 ## Twins
 
 `client.get_twin()` requests a full document. `watch_twin` opts into the
-backend's initial snapshot and subsequent desired updates. Match `Event.Twin`
+backend's initial snapshot and subsequent desired updates. The pinned C
+transport can subscribe to desired patches and issue an extra GET when
+setting up replies for a manual read or report. With watching off, the
+application receives only its requested results. Match `Event.Twin`
 or `TwinFailed` by `id`. Unsolicited updates use `.None`. The C GET callback
 provides data without an HTTP status. An empty, malformed, oversized or
 unversioned GET response yields `TwinFailed`. A parseable versioned snapshot

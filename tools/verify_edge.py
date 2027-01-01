@@ -110,7 +110,7 @@ def bad_signer(lab, app):
     lab.workload.sign_status = 500
     with lab.run(app, "sign-failed") as child:
         finish(child, timeout=8)
-    require(lab.workload.signatures, "no sign request")
+    require(1 <= lab.workload.sign_requests <= 46, "missing or unpaced sign requests")
     lab.listener.settimeout(0.1)
     try:
         conn, _ = lab.listener.accept()
@@ -118,6 +118,12 @@ def bad_signer(lab, app):
         return
     conn.close()
     raise ValueError("sign failure was followed by a connection attempt")
+
+
+def signer_recovery(lab, app):
+    lab.workload.fail_first_signs = 3
+    route(lab, app)
+    require(lab.workload.sign_requests == 4, "did not recover from signing failures")
 
 
 def refused(lab, app):
@@ -241,6 +247,36 @@ def twin_request(peer, prefix, status, payload, expected=b""):
     peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, payload)
 
 
+def on_demand(lab, app):
+    with lab.run(app, "on-demand") as child, lab.accept() as peer:
+        peer.connack()
+        report = None
+        reads = set()
+        # The pinned C transport adds its own GET when subscribing for replies.
+        while not report or len(reads) < 2 or DESIRED + "#" not in peer.subscriptions:
+            publication = peer.receive()
+            if not publication:
+                continue
+            topic, body, mid = publication
+            if mid:
+                peer.ack(mid)
+            path, rid = topic.split("?$rid=")
+            require(rid.isdecimal() and TWIN_RES + "#" in peer.subscriptions, "invalid request")
+            if path == REPORT:
+                require(not report and body == b'{"ready":true}', "unexpected reported patch")
+                report = rid
+            else:
+                require(path == GET and not body and rid not in reads, "unexpected twin read")
+                reads.add(rid)
+                peer.publish(TWIN_RES + "200/?$rid=" + rid, b'{"desired":{"$version":17}}')
+        require(INPUTS not in peer.subscriptions and report not in reads, "wrong twin session")
+        # Insert a desired patch before the report result. With the watcher off,
+        # the application must see only its own two correlated operations.
+        peer.publish(DESIRED + "?$version=18", b'{"$version":18}')
+        peer.publish(TWIN_RES + "204/?$rid=" + report, b"")
+        finish(child)
+
+
 def twins(lab, app):
     with lab.run(app, "twins") as child, lab.accept() as peer:
         peer.connack()
@@ -265,12 +301,14 @@ SCENARIOS = {
     "trust": (lambda lab, app: bad_tls(lab, app, False), "exercise"),
     "hostname": (lambda lab, app: bad_tls(lab, app, True), "exercise"),
     "signer": (bad_signer, "exercise"),
+    "signer-recovery": (signer_recovery, "filter"),
     "refused": (refused, "exercise"),
     "stalled": (stall, "exercise"),
     "no-retry": (no_retry, "exercise"),
     "lost-ack": (lambda lab, app: route(lab, app, lost=True), "exercise"),
     "overflow": (overflow, "exercise"),
     "multiple": (multi, "exercise"),
+    "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),

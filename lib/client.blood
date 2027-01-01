@@ -156,12 +156,15 @@ priv fn next_event(mut client: ModuleClient) -> Option<Event> needs { Edge } fai
     .Some(event)
 }
 
-/// Return one owned event. If none is queued, perform one LL work step.
+/// Return one owned event. If none is queued, perform at most one LL work step.
+/// Before authentication the adapter spaces these steps by at least 100 ms.
 /// The owner controls pacing and cancellation between calls. Workload API
 /// requests inside a step are synchronous and can block.
 pub fn ModuleClient.poll(mut client: ModuleClient) -> Option<Event> needs { Edge } fails { Error } {
     if next_event(mut client)? is .Some(event) { return .Some(event) }
-    if Native.work(client.handle) != 0 { fail .ReopenRequired }
+    let result = Native.work(client.handle)
+    if result == 1 { fail .ReopenRequired }
+    if result != 0 { fail .NativeFailure }
     next_event(mut client)?
 }
 

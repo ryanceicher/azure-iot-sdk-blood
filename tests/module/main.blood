@@ -200,6 +200,34 @@ priv fn messages(mut c: azure_iot.ModuleClient, restart: bool) -> bool
     false
 }
 
+priv fn on_demand(mut c: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let read = c.get_twin()?
+    let report = c.report(r#"{"ready":true}"#)?
+    assert c.pending() == 2
+    let timer = std.time.Timer.start()
+    let received = false
+    while timer.elapsed_ms() < 12000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match event {
+            .Connected => {},
+            .Twin { id, update } => {
+                assert !received && id == .Some(read)
+                assert update.sequence == .Snapshot && update.version == 17
+                received = true
+            },
+            .Reported { id, status } => {
+                return received && id == report && status == 204 && c.pending() == 0
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
 priv fn twins(mut c: azure_iot.ModuleClient) -> bool
     needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
     let timer = std.time.Timer.start()
@@ -261,7 +289,7 @@ priv fn run(mode: str) -> bool
     needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
     if mode == "offline" { return offline()? }
     let opts = azure_iot.Options {
-        receive_inputs: mode != "twins" && mode != "timeout",
+        receive_inputs: mode != "twins" && mode != "timeout" && mode != "on-demand",
         watch_twin: mode == "twins",
         max_pending: if mode == "stall" || mode == "lost" { 1 } else { 4 },
         max_incoming_bytes: if mode == "overflow" { 128 } else { 1048576 },
@@ -275,6 +303,7 @@ priv fn run(mode: str) -> bool
         "overflow" => overload(mut client)?,
         "timeout" => send_timeout(mut client)?,
         "no-retry" => no_retry(mut client)?,
+        "on-demand" => on_demand(mut client)?,
         "twins" => twins(mut client)?,
         "multi" | "restart" => messages(mut client, mode == "restart")?,
         "refused" | "tls" | "sign-failed" => wait_for_failure(mut client, mode)?,
