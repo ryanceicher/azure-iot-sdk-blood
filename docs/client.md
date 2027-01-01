@@ -34,6 +34,10 @@ routes messages. See the [verification procedure](../.agents/skills/verify-azure
 
 ## Use as a Git dependency
 
+For a public commit, [install the package and matching adapter](install.md)
+into a user-owned prefix. The following local workflow is for testing an
+unpublished checkout.
+
 Run `make setup-blood setup-native doctor` in a trusted checkout at the exact
 commit to consume. This prepares the native archive. Use a fresh directory
 outside the repository. This example uses a committed local Git checkout so
