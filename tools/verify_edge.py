@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import select
 import signal
 import ssl
 import subprocess
@@ -314,6 +315,134 @@ def twins(lab, app):
         finish(child)
 
 
+def worker(lab, app, mode):
+    with lab.run(app) as child, lab.accept() as peer:
+
+        def expect(lines):
+            # Synchronize with the application before releasing the PUBACK.
+            # Input PUBACK alone does not prove the event reached the owner.
+            received = b""
+            while len(received) < len(lines):
+                require(select.select([child.stderr], [], [], 4)[0], "worker stalled")
+                chunk = os.read(child.stderr.fileno(), 4096)
+                require(chunk, "worker stopped early")
+                received += chunk
+            require(received == lines, "unexpected worker transition")
+
+        def patch(version, threshold):
+            body = json.dumps({"$version": version, "threshold": threshold}).encode()
+            peer.publish(DESIRED + "?$version=" + str(version), body)
+
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1,"threshold":10}}')
+        if mode == "fair":
+            topic, data, mid = peer.publication()
+            require(
+                topic.startswith(REPORT + "?$rid=") and data == b'{"threshold":10}', "bad report"
+            )
+            if mid:
+                peer.ack(mid)
+            peer.input(b"A", SOURCE)
+            patch(2, 20)
+            expect(b"Applied 10\nDeferred input\nApplied 20\n")
+            peer.publish(TWIN_RES + "204/?$rid=" + topic.split("?$rid=")[1], b"")
+            mid = output(peer, b"A", {"$.on": "output1"})
+            peer.input(b"B", SOURCE, mid=8)
+            patch(3, 30)
+            expect(b"Report 1 confirmed\nDeferred input\nApplied 30\n")
+            peer.ack(mid)
+            twin_request(peer, REPORT, 204, b"", b'{"threshold":30}')
+            peer.ack(output(peer, b"B", {"$.on": "output1"}))
+            peer.input(b"stop", SOURCE, name="stop", mid=9)
+            finish(
+                child,
+                expected=b"Send 2 acknowledged\nReport 3 confirmed\n"
+                b"Send 4 acknowledged\nDraining\nDrained\n",
+            )
+            return
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":10}')
+        require({DESIRED + "#", INPUTS} <= peer.subscriptions, "missing worker subscriptions")
+        if mode in ("unread", "unconfirmed"):
+            peer.input(b"A", SOURCE)
+            mid = output(peer, b"A", {"$.on": "output1"})
+            with peer.together():
+                peer.input(b"B", SOURCE, mid=8)
+                peer.input(b"stop", SOURCE, name="stop", mid=9)
+                peer.publish(DESIRED + "?$version=2", b"{}")
+                if mode == "unread":
+                    peer.ack(mid)
+            terminal = (
+                b"Send 2 acknowledged\nStopped early, unread 1\n"
+                if mode == "unread"
+                else b"Unconfirmed 2\nStopped early, unread 0\n"
+            )
+            out, err = child.communicate(timeout=5)
+            require(
+                child.returncode == 2
+                and not out
+                and err
+                == b"Applied 10\nReport 1 confirmed\nDeferred input\nDropped deferred input\n"
+                b"Draining\nUnsolicited twin failed\n"
+                + terminal,
+                "report every operation ID and outcome from poll and close, including unread results",
+            )
+            return
+        patch(2, 20)
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":20}')
+        patch(2, 1)
+        patch(3, 256)
+        peer.input(bytes([15]), SOURCE, mid=7)  # Below the last valid threshold.
+        peer.input(bytes([30]), SOURCE, mid=8)
+        props = {"$.on": "output1"}
+        mid = output(peer, bytes([30]), props)
+        peer.input(bytes([31]), SOURCE, mid=9)
+        expect(
+            b"Applied 10\nReport 1 confirmed\nApplied 20\nReport 2 confirmed\n"
+            b"Ignored stale update\nNo valid threshold\nDeferred input\n"
+        )
+        peer.ack(mid)
+        peer.ack(output(peer, bytes([31]), props))
+        patch(5, 1)
+        if mode == "stale-read":
+            twin_request(peer, GET, 200, b'{"desired":{"$version":4,"threshold":1}}')
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 stale\nStopped early, unread 0\n",
+            )
+            return
+        if mode == "read-error":
+            twin_request(peer, GET, 500, b"{}")
+            finish(
+                child,
+                2,
+                b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+                b"Read 5 failed\nStopped early, unread 0\n",
+            )
+            return
+        twin_request(peer, GET, 200, b'{"desired":{"$version":5,"threshold":40}}')
+        twin_request(peer, REPORT, 204, b"", b'{"threshold":40}')
+        peer.input(bytes([32]), SOURCE, mid=10)
+        peer.input(bytes([50]), SOURCE, mid=11)
+        mid = output(peer, bytes([50]), props)
+        started = time.monotonic()
+        peer.input(b"stop", SOURCE, name="stop", mid=12)
+        expect(
+            b"Send 3 acknowledged\nSend 4 acknowledged\nRequested snapshot\n"
+            b"Read 5 completed\nApplied 40\nReport 6 confirmed\nDraining\n"
+        )
+        while len(peer.acks) < 6:
+            require(peer.receive() is None, "submitted after stop")
+        require(peer.acks == list(range(7, 13)), "wrong worker input acknowledgments")
+        if mode == "force":
+            finish(child, 2, b"Unconfirmed 7\nStopped early, unread 0\n", timeout=4)
+            require(time.monotonic() - started >= 0.95, "worker skipped the drain")
+        else:
+            peer.ack(mid)
+            finish(child, expected=b"Send 7 acknowledged\nDrained\n")
+
+
 METHODS = "$iothub/methods/POST/"
 
 
@@ -583,6 +712,10 @@ SCENARIOS = {
     "multiple": (multi, "exercise"),
     "on-demand": (on_demand, "exercise"),
     "twins": (twins, "exercise"),
+    **{
+        "worker-" + mode: (lambda lab, app, mode=mode: worker(lab, app, mode), "worker")
+        for mode in ("drain", "force", "fair", "read-error", "unread", "unconfirmed", "stale-read")
+    },
     "restart": (restart, "exercise"),
     "timeout": (send_timeout, "exercise"),
     "forward": (route, "filter"),
@@ -681,12 +814,18 @@ def verify(binaries, scenarios):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
     parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
     parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
     parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
     parser.add_argument("--case", action="append", choices=SCENARIOS)
     args = parser.parse_args()
     verify(
-        {"filter": args.filter, "exercise": args.exercise, "methods": args.methods},
+        {
+            "filter": args.filter,
+            "exercise": args.exercise,
+            "methods": args.methods,
+            "worker": args.worker,
+        },
         dict.fromkeys(args.case) if args.case else SCENARIOS,
     )

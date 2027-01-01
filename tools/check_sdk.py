@@ -39,7 +39,7 @@ def workspace(exe, env):
         public and "```text\n" + listing + "```" in guide,
         "review dist/azure_iot.sig and update docs/client.md",
     )
-    for name in ("filter", "exercise", "methods", "invoke"):
+    for name in ("filter", "exercise", "methods", "invoke", "worker"):
         blood("build", name + ".main", "--release", "--frozen", "-o", DIST / name)
     require(lock.read_bytes() == original, "workspace lockfile changed")
 
@@ -192,6 +192,7 @@ def main():
                 "filter": DIST / "consumer",
                 "exercise": DIST / "exercise",
                 "methods": DIST / "methods",
+                "worker": DIST / "worker",
             },
             SCENARIOS,
         )
