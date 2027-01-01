@@ -81,13 +81,17 @@ class WorktreeTests(GitFixture):
         self.run_setup(allowed=False)
 
     def test_hidden_makefile_changes_block_automatic_setup(self):
+        recipe = self.root / "Makefile"
+        original = recipe.read_bytes()
         for flag in ("--assume-unchanged", "--skip-worktree"):
             with self.subTest(flag=flag):
                 self.git("update-index", flag, "Makefile")
-                (self.root / "Makefile").write_text("setup-worktree:\n\t@echo changed > invoked\n")
+                recipe.write_text("setup-worktree:\n\t@echo changed > invoked\n")
                 self.run_setup(allowed=False)
                 self.git("update-index", "--no-" + flag[2:], "Makefile")
-                self.git("restore", "Makefile")
+                # Git may skip restoring same-size edits with matching timestamps.
+                recipe.write_bytes(original)
+                self.git("add", "Makefile")
         self.run_setup(allowed=True)
 
     def test_ignore_stat_in_a_linked_worktree_cannot_hide_a_modified_recipe(self):
