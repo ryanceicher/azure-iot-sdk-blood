@@ -94,11 +94,15 @@ def upload(draft, assets, *, stop_after=None):
     inventory.verify(draft, assets)
 
 
-def consumer(folder, allowed, tag, revision, principal=PRINCIPAL):
+def approvals(assets):
+    return digest(assets["SHA256SUMS"]), digest(assets["SHA256SUMS.sig"])
+
+
+def consumer(folder, allowed, tag, revision, approved, principal=PRINCIPAL):
     # Verify with a separately provisioned trust root and the consumer's expected identity.
     sums = read_asset(folder / "SHA256SUMS")
     signature = folder / "SHA256SUMS.sig"
-    read_asset(signature)
+    require(digest(read_asset(signature)) == approved[1], "signature file changed")
     result = run(
         folder,
         [
@@ -117,6 +121,7 @@ def consumer(folder, allowed, tag, revision, principal=PRINCIPAL):
         sums,
     )
     require(result.returncode == 0, "signature rejected")
+    require(digest(sums) == approved[0], "unapproved checksums")
     assets = inventory.installed_files(folder)
     require(sums == checksums(assets, tag, revision), "asset digest mismatch")
     manifest = json.loads(assets["manifest.json"])
@@ -183,12 +188,26 @@ def exercise(folder, unsigned, tag, revision):
 
     downloaded = folder / "fresh-download"
     inventory.stage(downloaded, inventory.installed_files(draft))
-    consumer(downloaded, allowed, tag, revision)
-    reject("signature rejected", consumer, downloaded, allowed, tag, revision, "elsewhere/project")
-    reject("unexpected source", consumer, downloaded, allowed, tag, other)
+    approved = approvals(assets)
+    consumer(downloaded, allowed, tag, revision, approved)
+    reject(
+        "signature rejected",
+        consumer,
+        downloaded,
+        allowed,
+        tag,
+        revision,
+        approved,
+        "elsewhere/project",
+    )
+    reject("unexpected source", consumer, downloaded, allowed, tag, other, approved)
+    sidecar = downloaded / "SHA256SUMS.sig"
+    sidecar.write_bytes(assets[sidecar.name] + b"\n")
+    reject("signature file changed", consumer, downloaded, allowed, tag, revision, approved)
+    sidecar.write_bytes(assets[sidecar.name])
     path = downloaded / "verify_bundle.py"
     path.write_bytes(b"changed")
-    reject("asset digest mismatch", consumer, downloaded, allowed, tag, revision)
+    reject("asset digest mismatch", consumer, downloaded, allowed, tag, revision, approved)
     path.write_bytes(assets[path.name])
     # Exercise project and package-version checks even with valid test signatures.
     for field, value, reason in (
@@ -201,11 +220,11 @@ def exercise(folder, unsigned, tag, revision):
         bad["SHA256SUMS.sig"] = sign(folder, key, bad["SHA256SUMS"])
         test = folder / field
         inventory.stage(test, bad)
-        reject(reason, consumer, test, allowed, tag, revision)
+        reject(reason, consumer, test, allowed, tag, revision, approvals(bad))
 
     preflight(approval, revision, assets)
     inventory.verify(draft, assets)
-    consumer(downloaded, allowed, tag, revision)
+    consumer(downloaded, allowed, tag, revision, approved)
     receipt["verification"] = "independent directory and isolated offline verifier, test signer"
     # Tabletop defect after simulated publication. The used tag stays reserved.
     reject(

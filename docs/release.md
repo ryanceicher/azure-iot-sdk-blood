@@ -92,27 +92,53 @@ because it accompanied a download. Stop if the key cannot be established.
 Only after approval, the maintainer signs an unchanged copy of the four
 files in a separate directory. Confirm its independently approved
 `SHA256SUMS` digest and absence of an old signature first. Set
-`release_key` to the protected signing identity outside the checkout.
+`expected_sums` to that approved lowercase digest and `release_key` to
+the protected signing identity outside the checkout.
 
 ```sh
 set -eu
 test ! -e SHA256SUMS.sig
+test ! -L SHA256SUMS.sig
+test "$(sha256sum SHA256SUMS)" = "$expected_sums  SHA256SUMS"
+(
+  list=$(mktemp)
+  trap 'rm -f -- "$list"' EXIT
+  sha256sum azure_iot-0.1.0-source.tar.gz manifest.json verify_bundle.py >"$list"
+  cmp "$list" SHA256SUMS
+)
 sha256sum --strict --check SHA256SUMS
 ssh-keygen -Y sign -f "$release_key" -n azure-iot-sdk-blood-release SHA256SUMS
+sha256sum SHA256SUMS.sig
 ```
+
+Record the signature file digest with the other approved hashes. Share
+this final record through an authenticated channel independent of the
+downloads. A valid signature authenticates the checksum text. Comparing
+the signature file's own hash also checks its exact bytes.
 
 ## Verify independently
 
 A second verifier on another trusted host needs the expected full
 `rev` and a trusted allowed-signers file `allowed` outside the empty
 download directory. Check the canonical repository and tag target
-against the approved record. Download only the five project files.
-Inspect the expected filenames before execution. In that directory run
+against the approved record. From that independent record set
+`expected_sums` and `expected_sig` to the lowercase SHA-256 digests of
+`SHA256SUMS` and `SHA256SUMS.sig`. Stop if any value is missing.
+Download only the five project files. Use GNU coreutils and `cmp` to
+require exactly the three approved names and hashes before running Python.
 
 ```sh
 set -eu
+test "$(sha256sum SHA256SUMS.sig)" = "$expected_sig  SHA256SUMS.sig"
 ssh-keygen -Y verify -f "$allowed" -I ryanceicher/azure-iot-sdk-blood \
   -n azure-iot-sdk-blood-release -s SHA256SUMS.sig <SHA256SUMS
+test "$(sha256sum SHA256SUMS)" = "$expected_sums  SHA256SUMS"
+(
+  list=$(mktemp)
+  trap 'rm -f -- "$list"' EXIT
+  sha256sum azure_iot-0.1.0-source.tar.gz manifest.json verify_bundle.py >"$list"
+  cmp "$list" SHA256SUMS
+)
 sha256sum --strict --check SHA256SUMS
 python3 -I -B verify_bundle.py --tag v0.1.0 --revision "$rev"
 ```
