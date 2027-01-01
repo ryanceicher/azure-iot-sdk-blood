@@ -1,0 +1,119 @@
+namespace exercise
+
+// Read only through a local direct method, independently of the output route.
+@derive(std.Json)
+priv struct RouteLedger {
+    accepted: Vec<u64> = [],
+    withheld: Vec<u64> = [],
+    deferred: Vec<u64> = [],
+    drained: Vec<u64> = [],
+    queued: Vec<u64> = [],
+    acknowledged: Vec<u64> = [],
+    reopened: bool = false,
+}
+
+priv struct HeldInput {
+    key: u64,
+    message: azure_iot.Message,
+}
+
+priv fn submit_route(mut c: azure_iot.ModuleClient, mut ledger: RouteLedger,
+                     mut operations: Vec<u64>, key: u64, message: azure_iot.Message) -> bool
+    needs { azure_iot.Edge } fails { azure_iot.Error } {
+    let result = if key == 1 || key == 7 { try c.send(message) }
+        else { try c.send_to_output("output1", message) }
+    match result {
+        .Ok(id) => {
+            operations.push(key)
+            assert id.number() == operations.len()
+            ledger.queued.push(key)
+            true
+        },
+        .Err(.ReopenRequired) => false,
+        .Err(error) => fail error,
+    }
+}
+
+priv fn route_session(mut c: azure_iot.ModuleClient, mut ledger: RouteLedger,
+                      mut held: Vec<HeldInput>) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    // IDs restart from 1 on each handle. Map them to the synthetic input IDs.
+    let operations: Vec<u64> = []
+    let terminal: Vec<u64> = []
+    // Submit the retained work on the new handle, before new traffic.
+    for i in 0..held.len() {
+        let key = held[i].key
+        if !submit_route(mut c, mut ledger, mut operations, key, held[i].message)? { return false }
+        ledger.drained.push(key)
+    }
+    held.clear()
+    loop {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected | .Disconnected { .. } => {},
+            .Input { name, source_device, source_module, message } => {
+                assert name == "input1" && source_device == "board" && source_module == "source"
+                let parsed: Option<u64> = try std.num.parse_u64(message.message_id)
+                let .Some(key) = parsed else { return false }
+                assert key != 4 || ledger.reopened
+                ledger.accepted.push(key)
+                if key == 3 {
+                    // Deliberately lose the input after acceptance, before submitting a send.
+                    ledger.withheld.push(key)
+                    continue
+                }
+                // Reserve ID 9 on purpose. Also retain a queued input if a work
+                // step already latched overflow before this event was drained.
+                if (key == 9 && !ledger.reopened) ||
+                   !submit_route(mut c, mut ledger, mut operations, key, message)? {
+                    ledger.deferred.push(key)
+                    held.push(HeldInput { key, message: move message })
+                }
+            },
+            .Delivery { id, outcome } => {
+                assert outcome == .Acknowledged && !terminal.contains(id.number())
+                terminal.push(id.number())
+                ledger.acknowledged.push(operations[id.number() - 1])
+            },
+            .Method { request } => {
+                if request.name == "ledger" { c.respond(request, 200, std.json.encode(ledger))? }
+                else { c.respond(request, 404)? }
+            },
+            .Overflow => {
+                assert !ledger.reopened && c.pending() == 0 && c.pending_bytes() == 0
+                assert !held.is_empty() && held[0].key == 9
+                assert (try c.send(held[0].message)) == .Err(.ReopenRequired)
+                let .Err(error) = try c.poll() else { return false }
+                return error == .ReopenRequired && terminal.len() == operations.len()
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn routing() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let ledger = RouteLedger {}
+    let held: Vec<HeldInput> = []
+    loop {
+        let c = azure_iot.from_environment(azure_iot.Options {
+            receive_inputs: true, receive_methods: true,
+            max_incoming_bytes: if ledger.reopened { 16384 } else { 512 },
+        })?
+        let overflow = route_session(mut c, mut ledger, mut held) catch {
+            e => {
+                azure_iot.close_quiet(move c)
+                fail e
+            },
+        }
+        let report = azure_iot.close(move c)
+        if !overflow || report.error.is_some() || !report.unread.is_empty() ||
+           !report.unconfirmed.is_empty() { return false }
+        ledger.reopened = true
+    }
+    false
+}

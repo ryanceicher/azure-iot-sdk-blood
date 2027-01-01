@@ -343,6 +343,15 @@ priv fn run(mode: str) -> bool
 pub fn main() -> u8 {
     provide { std.sys.Host, azure_iot.Edge } {
         let args = std.os.args()
+        if args.len() == 1 && args[0] == "routing" {
+            let ok = routing() catch {
+                error => {
+                    std.sys.Stdio.eprintln("Routing failed: $error")
+                    return 1
+                },
+            }
+            return if ok { 0 } else { 2 }
+        }
         if args.len() == 1 && args[0] == "acceptance" {
             let ok = acceptance() catch {
                 error => {
