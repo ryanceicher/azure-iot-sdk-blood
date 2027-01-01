@@ -90,7 +90,8 @@ the adapter uses the same [core LL constructor](https://github.com/Azure/azure-i
 and its extended inbound callback. This is an **internal, revision-specific**
 C API. No private struct layout is assumed. Recheck the callback, the MQTT
 transport and the [response ownership rules](https://github.com/Azure/azure-iot-sdk-c/blob/97cb2a98767a101d7bfeb51436bd838727d7eef1/iothub_client/src/iothubtransport_mqtt_common.c#L3512-L3545)
-before changing the pin or adding a transport.
+before changing the pin or adding a transport. Repeat the
+[adapter lifetime checks](lifetime.md) whenever this boundary changes.
 
 The callback copies the name and body and retains the opaque method handle.
 Each request receives a process-unique token. The owner removes the handle

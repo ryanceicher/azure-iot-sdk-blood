@@ -6,6 +6,7 @@ Deployment and cloud delivery are unverified.
 
 - [Run the filter and use the client](client.md)
 - [Compare the C# reference and local evidence](compatibility.md)
+- [Repeat native lifetime checks under sanitizers](lifetime.md)
 - [Understand the backend and ownership decision](architecture.md)
 - [Replay a local failure and recovery](../.agents/skills/verify-azure-iot-sdk-blood/SKILL.md)
 - [Set up a trusted worktree](../CONTRIBUTING.md#trusted-setup)
