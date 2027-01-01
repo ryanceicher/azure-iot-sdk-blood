@@ -187,6 +187,12 @@ def main():
         if args.build_only:
             return
         downstream(exe, Path(temp), env)
+        subprocess.run(
+            [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_diagnostics.py"],
+            cwd=ROOT,
+            check=True,
+            timeout=75,
+        )
         results = verify(
             {
                 "filter": DIST / "consumer",

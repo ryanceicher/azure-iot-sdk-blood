@@ -1021,7 +1021,10 @@ def source_identity(root):
 
 
 def verify(binaries, scenarios):
-    directory = ROOT / "dist/verification"
+    return verify_cases(binaries, scenarios, directory=ROOT / "dist/verification")
+
+
+def verify_cases(binaries, scenarios, *, directory):
     directory.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC)
     path = directory / (started.strftime("%Y%m%dT%H%M%S.%fZ") + ".json")
@@ -1069,6 +1072,12 @@ def verify(binaries, scenarios):
                 with laboratory() as lab:
                     try:
                         test(lab, app)
+                    except Exception as error:
+                        # Peer parsers and child timeouts can include the input or
+                        # command line. Retain only a fixed case and error type.
+                        raise RuntimeError(
+                            f"Local case {name} failed ({type(error).__name__})"
+                        ) from None
                     finally:
                         result.update(
                             trust_requests=lab.workload.trust_requests,

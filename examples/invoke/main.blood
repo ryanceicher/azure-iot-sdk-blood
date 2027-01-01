@@ -1,6 +1,23 @@
 namespace invoke
 
-// Run inside an Edge module. Use only synthetic data, as this example prints replies.
+// Run with synthetic arguments only. Other processes may see the command line.
+priv fn show_result(status: i32, payload: str) needs { std.sys.Stdio } {
+    let summary = if payload == "null" { "null" } else { "[payload omitted]" }
+    std.sys.Stdio.eprintln("Method returned $status $summary")
+}
+
+test "method results keep data out of diagnostics even on application errors" {
+    provide { std.sys.Stdio.Capture } {
+        for status in [200i32, 403] {
+            show_result(status, r#"{"detail":"example-private-marker"}"#)
+        }
+        show_result(200, "null")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? ==
+            "Method returned 200 [payload omitted]\nMethod returned 403 [payload omitted]\nMethod returned 200 null\n"
+    }
+}
+
 priv fn call(mut client: azure_iot.ModuleClient, args: Vec<str>) -> bool
     needs { azure_iot.Edge, std.sys.Clock, std.sys.Stdio } fails { azure_iot.Error } {
     let id = if args[0] == "module" {
@@ -15,7 +32,7 @@ priv fn call(mut client: azure_iot.ModuleClient, args: Vec<str>) -> bool
         }
         match move event {
             .MethodResult { id: received, status, payload } if received == id => {
-                std.sys.Stdio.eprintln("Method returned $status $payload")
+                show_result(status, payload)
                 return status >= 200 && status < 300
             },
             .MethodFailed { id: received, reason } if received == id => {
