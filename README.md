@@ -1,5 +1,7 @@
 # Azure IoT SDK for Blood
 
+[Build your first module](docs/quickstart.md) · [v0.1.0 release notes (unreleased)](CHANGELOG.md)
+
 Build an Azure IoT Edge module in Blood. This independent community project
 is unaffiliated with Microsoft. The first development version targets Blood
 0.0.30 on Linux AMD64 and uses the Azure IoT C SDK behind a Blood API.

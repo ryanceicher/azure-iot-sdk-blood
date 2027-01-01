@@ -2,8 +2,9 @@
 
 The [workspace](../workspace.blood) pins Blood 0.0.30 on Linux AMD64.
 Use a host that meets the [compiler requirements](https://github.com/anomalyco/blood/blob/v0.0.30/README.md#L54-L59).
-The compiler runs on a development machine. A gateway's runtime requirements
-will need separate evidence.
+The compiler runs on a development machine. Match the module's CPU, loader
+and runtime libraries to the gateway. See the [first-run guide](quickstart.md)
+for separate local and deployment checks.
 
 ## Setup
 
@@ -54,7 +55,10 @@ The sample has zero third-party dependencies. It tests the compiler only.
 ## Checking the module package
 
 The workspace includes [azure_iot](../lib/package.blood), the
-[filter](../examples/filter/package.blood) and a [scenario application](../tests/module/package.blood).
+[filter](../examples/filter/package.blood), a
+[method receiver](../examples/methods/package.blood),
+[a caller](../examples/invoke/package.blood) and a
+[scenario application](../tests/module/package.blood).
 Run `make setup-native` once after installing the
 [native prerequisites](../CONTRIBUTING.md#trusted-setup). The setup downloads
 source and builds the private prefix. `make native` rebuilds the local adapter
@@ -63,8 +67,8 @@ move aside the old `dist/native/sdk` before rerunning setup.
 
 `make sdk-build` rebuilds the adapter, [checks callback ordering](../tests/native_queue.c),
 checks, lints and runs the workspace
-tests in release mode, compares the public signatures and builds both
-applications. `make sdk-check` also resolves a disposable Git package with
+tests in release mode, compares the public signatures and builds the examples
+and scenario application. `make sdk-check` also resolves a disposable Git package with
 an isolated home and package cache, checks the grants and removes access to
 the source. It verifies that a consumer cannot read the private handle,
 clone a client, reuse a closed client or leave one unconsumed, then builds

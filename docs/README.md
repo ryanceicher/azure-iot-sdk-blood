@@ -1,8 +1,10 @@
 # Documentation
 
-The initial target is Azure IoT Edge 1.6 modules written in Blood 0.0.30 on
-Linux AMD64. The package is exercised against disposable local peers.
-Deployment and cloud delivery are unverified.
+Start with the [first-run guide](quickstart.md) and
+[unreleased v0.1.0 notes](../CHANGELOG.md). The target is a Linux AMD64
+module on IoT Edge 1.6 with Blood 0.0.30. Local tests use disposable peers.
+A [separate Edge Hub 1.6.8 VM exercise](../README.md#try-the-local-module)
+observed inbound and outbound methods. Cloud ingestion remains unverified.
 
 - [Run the filter and use the client](client.md)
 - [Install the package and matching native adapter](install.md)

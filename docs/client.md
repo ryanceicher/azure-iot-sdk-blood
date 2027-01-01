@@ -34,8 +34,8 @@ routes messages. See the [verification procedure](../.agents/skills/verify-azure
 
 ## Use as a Git dependency
 
-For a public commit, [install the package and matching adapter](install.md)
-into a user-owned prefix. The following local workflow is for testing an
+For a public commit, follow the [first-run guide](quickstart.md) and
+[install the package and matching adapter](install.md) into a user-owned prefix. The following local workflow is for testing an
 unpublished checkout.
 
 Run `make setup-blood setup-native doctor` in a trusted checkout at the exact
