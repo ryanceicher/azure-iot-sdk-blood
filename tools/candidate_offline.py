@@ -63,7 +63,7 @@ def main(exe, rev, url):
             require(digest(binary) == offline[name]["binary_sha256"], "binary changed")
             peers[name] = exchange(name, binary)
         step = "peers-complete"
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError):
         pass  # The parent requires the final step and fails with the last safe checkpoint.
     print(json.dumps({"step": step, "offline": offline, "simulated": peers}))
 

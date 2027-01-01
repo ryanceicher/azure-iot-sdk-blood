@@ -177,13 +177,16 @@ def rehearse(work, env, exe, rev, mirror, record):
     )
     record.update(json.loads(result))
     require(record["step"] == "peers-complete", "offline checks failed")
-    for name in EXAMPLES:
-        require(
-            builds[name]["lock_sha256"] == record["offline"][name]["lock_sha256"],
-            "lock differs between builds",
-        )
+    record["step"] = "compare"
+    compare(builds, record["offline"])
     record["step"] = "complete"
     record["status"] = "passed"
+
+
+def compare(initial, offline):
+    for name in EXAMPLES:
+        for key in ("lock_sha256", "binary_sha256"):
+            require(initial[name][key] == offline[name][key], f"{name} {key} changed")
 
 
 def check(args, record):

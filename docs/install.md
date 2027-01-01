@@ -153,8 +153,8 @@ archive and fetched packages in a [loopback-only namespace](../tools/candidate_o
 The caller uses port 443 there, without host port or privilege changes.
 
 Require exit zero, `status` equal to `passed`, the reviewed candidate and
-the intended source. Compare both lock digests per example. Inspect the
-recorded binary hashes, compiler and native pins and simulated outcomes.
+the intended source. The initial and rebuilt binaries and lockfiles must have identical
+SHA-256 digests for each example. Inspect the recorded hashes, compiler and native pins and simulated outcomes.
 The filter requires forwarding and a matching acknowledgment. The method
 receiver handles valid and invalid requests. The caller must reject an
 untrusted gateway before HTTP, then succeed with a trusted one. The record

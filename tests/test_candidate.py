@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
+    import candidate_offline as offline
     import check_candidate as candidate
 
 
@@ -58,3 +59,30 @@ class CandidateTests(unittest.TestCase):
                 (project / name).write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "lock changed"):
                 candidate.build(work, {}, "blood", "a" * 40, "file:///fixture", "filter", True)
+
+    def test_rebuilt_binary_and_lock_must_both_match(self):
+        initial = {name: {"lock_sha256": "a", "binary_sha256": "b"} for name in candidate.EXAMPLES}
+        candidate.compare(initial, initial)
+        for name in candidate.EXAMPLES:
+            for key in initial[name]:
+                other = {**initial, name: {**initial[name], key: "changed"}}
+                with self.subTest(name=name, key=key), self.assertRaisesRegex(ValueError, name):
+                    candidate.compare(initial, other)
+
+    def test_early_peer_close_retains_checkpoint(self):
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as work,
+            contextlib.chdir(work),
+            patch.object(offline.socket, "if_nameindex", return_value=[(1, "lo")]),
+            patch.object(offline.subprocess, "run"),
+            patch.object(offline, "build", return_value={"binary_sha256": "x"}),
+            patch.object(offline, "digest", return_value="x"),
+            patch.object(offline, "exchange", side_effect=EOFError("private detail")),
+            contextlib.redirect_stdout(output),
+        ):
+            offline.main("blood", "a" * 40, "file:///fixture")
+        record = json.loads(output.getvalue())
+        self.assertEqual(record["step"], "simulate-filter")
+        self.assertEqual(record["simulated"], {})
+        self.assertNotIn("private detail", output.getvalue())
