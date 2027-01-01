@@ -100,3 +100,64 @@ cmp "$work/before.lock" package.lock
 - **Remove.** Unset `LIBRARY_PATH`. Once no build needs the old pin, remove
   only its dedicated directory under `$HOME/.local/azure-iot/`. The compiler
   and Blood package cache are shared and remain installed.
+
+## Rehearse a release candidate
+
+Run [the candidate check](../tools/check_candidate.py) from a clean checkout of
+the trusted full commit. It executes that revision's native installer and
+build scripts. Prepare the compiler and native build prerequisites above.
+Use Linux with util-linux `unshare`, iproute2, unprivileged user and network
+namespaces (including nested namespaces for the local rehearsal), Python
+3.11 or newer and an executable temporary filesystem. Normal PR checks
+remain local and do not invoke this extra release check.
+
+For a disconnected rehearsal, prepare a separate Azure C SDK checkout
+while connected. Use the commit in [the native build](../tools/native.py)
+and initialize its top-level submodules. Only those exact Git objects
+are used. The fixture lives outside the candidate checkout.
+
+```sh
+set -eu
+rev=$(git rev-parse HEAD)
+mirror=$(mktemp -d)
+git -C "$mirror" init -q
+git -C "$mirror" fetch --no-tags --depth=1 https://github.com/Azure/azure-iot-sdk-c.git 97cb2a98767a101d7bfeb51436bd838727d7eef1
+git -C "$mirror" checkout --detach FETCH_HEAD
+git -C "$mirror" submodule update --init --depth=1
+mkdir -p dist
+unshare --user --map-root-user --net python3 -E -s -B tools/check_candidate.py \
+  --rev "$rev" --local "$mirror" >"dist/local-$rev.json"
+```
+
+Keep the mirror for repeat rehearsals or remove just that temporary checkout.
+The local mode uses a file URL to an exact copy of the candidate commit and
+allows only file transport. It cannot establish public availability.
+
+For release evidence use a reachable commit. Check that HEAD equals the
+reviewed SHA, then explicitly request the public Git fetch.
+
+```sh
+set -eu
+rev=$(git rev-parse HEAD)
+mkdir -p dist
+python3 -E -s -B tools/check_candidate.py --rev "$rev" --public >"dist/public-$rev.json"
+```
+
+The check starts with an empty home and package cache. Each consumer gets
+its own generated manifest, the original example source, the Git package
+under `lib` and the installed adapter. The checker rejects a different
+adapter revision, verifies package version, URL, grants and build identity,
+and builds frozen release binaries. Then it removes the source checkout,
+copies only the three project files for each rebuild and uses the installed
+archive and fetched packages in a [loopback-only namespace](../tools/candidate_offline.py).
+The caller uses port 443 there, without host port or privilege changes.
+
+Require exit zero, `status` equal to `passed`, the reviewed candidate and
+the intended source. The initial and rebuilt binaries and lockfiles must have identical
+SHA-256 digests for each example. Inspect the recorded hashes, compiler and native pins and simulated outcomes.
+The filter requires forwarding and a matching acknowledgment. The method
+receiver handles valid and invalid requests. The caller must reject an
+untrusted gateway before HTTP, then succeed with a trusted one. The record
+keeps counts and a failure checkpoint without payloads or subprocess logs.
+A missing, interrupted or failed record cannot establish readiness. These
+are synthetic protocol checks. They do not exercise a live Edge deployment.
