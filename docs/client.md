@@ -117,6 +117,43 @@ defaults to zero for no overall retry limit and accepts up to 4294967295.
 `connect_seconds` bounds the backend CONNACK wait, defaults to 30 and
 accepts 1–65535. Neither is an end-to-end send timeout.
 
+## Tested size boundaries
+
+After `make sdk-build`, run
+`python3 -E -s -B tools/verify_edge.py --case invoke-boundaries --case input-boundaries`.
+The [consumer](../tests/module/boundaries.blood) and local peers test
+one below, at and one above each boundary in bytes or items. Outbound
+validation failures leave the next ID and both budgets unchanged. Once
+an operation is accepted, its result releases its slot and byte reservation.
+
+| Local limit | Maximum | First value above the maximum |
+| --- | ---: | --- |
+| Telemetry body plus framed metadata | 262144 | `TooLarge`. On the default output an otherwise empty frame costs five bytes. |
+| Framed send metadata | 16384 | `TooLarge`. With only property `v`, its value can use 16376 bytes. |
+| Application properties | 64 | `TooLarge` on send. Empty values still cost a terminator. |
+| Named output | 128 | `InvalidOutput`. An empty name also fails. Use `send` for the default. |
+| Input body, metadata, property count | 262144, 16384, 64 | Any excess latched `Overflow`, withheld PUBACK and required reopening. |
+| Reported patch or GET result | 131072 | `TooLarge` for a patch. An oversized reply completed the GET with `TwinFailed`. |
+| Method name for invocation or receipt | 100, 128 | `InvalidMethodName` on invocation. The receiver answered 400. |
+| Method JSON, either direction | 131072 | `TooLarge` for an argument or reply. The receiver answered 413 for an oversized argument. An oversized result produced `MethodFailed` with `InvalidResponse`. |
+| Complete HTTPS response body | 132096 | `InvalidResponse` even for a small result with too much surrounding whitespace. |
+
+JSON limits count the original UTF-8, including quotes and escape sequences.
+The invocation reservation includes the target path, serialized request and
+132096 bytes for the response. The inbound reply tests correct invalid or
+oversized replies before using the same token. The input tests see PUBACK
+for the two accepted values, then recover by reopening a client.
+
+These are SDK and synthetic peer observations. For example, the 16376
+percent signs in a single accepted property value occupied 49128 bytes
+in its encoded MQTT topic. Neither the local frame nor a loopback PUBACK
+predicts a particular Edge Hub route or upstream admission.
+[IoT Hub quotas](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-quotas-throttling)
+separately list 256 KB for device-to-cloud messages, 128 KB per direct
+method request and response, and 32 KB each for desired and reported
+properties, with a 4 KB individual property limit on twins. A locally
+accepted patch can exceed the resulting service-side twin budget.
+
 ## Messages and capacity
 
 A `Message` contains an owned `Vec<u8>` body. Optional `message_id`,

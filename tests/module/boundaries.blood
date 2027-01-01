@@ -1,0 +1,211 @@
+namespace exercise
+
+priv fn at_limit(mut c: azure_iot.ModuleClient) -> azure_iot.Event
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    loop {
+        if c.poll()? is .Some(event) { return move event }
+        std.time.sleep(std.time.millis(2))
+    }
+}
+
+priv fn empty_ledger(c: azure_iot.ModuleClient) {
+    assert c.pending() == 0 && c.pending_bytes() == 0
+}
+
+priv fn queued(c: azure_iot.ModuleClient, id: azure_iot.OperationId, number: u64, bytes: u64) {
+    assert id.number() == number && c.pending() == 1 && c.pending_bytes() == bytes
+}
+
+// Encoded bytes include both quotes, three bytes for the sun and two for
+// the escaped newline. JSON characters and UTF-8 bytes are different budgets.
+priv fn json_string(size: u64) -> str {
+    let pad = std.text.repeat("x", size - 7)
+    let value = "\"☀\\n$pad\""
+    assert value.len() == size
+    value
+}
+
+priv fn check_send(mut c: azure_iot.ModuleClient, name: str, msg: azure_iot.Message,
+                   number: u64, bytes: u64, reject: bool)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    if reject {
+        if name.is_empty() { assert (try c.send(msg)) == .Err(.TooLarge) }
+        else { assert (try c.send_to_output(name, msg)) == .Err(.InvalidOutput) }
+    } else {
+        let id = if name.is_empty() { c.send(msg)? } else { c.send_to_output(name, msg)? }
+        queued(c, id, number, bytes)
+        let .Delivery { id: got, outcome } = at_limit(mut c)? else { fail .NativeFailure }
+        assert got == id && outcome == .Acknowledged
+    }
+    empty_ledger(c)
+}
+
+priv fn message_limits(mut c: azure_iot.ModuleClient)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    for i in 0..3 {
+        let body = azure_iot.Message { body: Vec.filled(262138 + i, 42) }
+        check_send(mut c, "", body, i + 1, 262143 + i, i == 2)?
+    }
+    for i in 0..3 {
+        let field = azure_iot.Property { key: "v", value: std.text.repeat("%", 16375 + i) }
+        let msg = azure_iot.Message { body: [], properties: [field] }
+        check_send(mut c, "", msg, i + 3, 16383 + i, i == 2)?
+    }
+    for i in 0..3 {
+        let fields: Vec<azure_iot.Property> = []
+        let bytes: u64 = 5
+        for j in 0..(63 + i) {
+            let key = "k$j"
+            bytes += key.len() + 2
+            fields.push(azure_iot.Property { key, value: "" })
+        }
+        let msg = azure_iot.Message { body: [], properties: fields }
+        check_send(mut c, "", msg, i + 5, bytes, i == 2)?
+    }
+    for i in 0..3 {
+        let output = std.text.repeat("n", 127 + i)
+        check_send(mut c, output, azure_iot.Message { body: [] }, i + 7, 132 + i, i == 2)?
+    }
+    let empty = azure_iot.Message { body: [] }
+    assert (try c.send_to_output("", empty)) == .Err(.InvalidOutput)
+    let bad = azure_iot.Message { body: [], properties: [azure_iot.Property { key: "", value: "v" }] }
+    assert (try c.send(bad)) == .Err(.InvalidProperty)
+    check_send(mut c, "", empty, 9, 5, false)?
+}
+
+priv fn patch_limits(mut c: azure_iot.ModuleClient)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    assert (try c.report("")) == .Err(.InvalidPatch)
+    for i in 0..4 {
+        let size = if i == 3 { 2 } else { 131071 + i }
+        let patch = if i == 3 { "{}" } else { "{\"v\":${json_string(size - 6)}}" }
+        assert patch.len() == size
+        if i == 2 {
+            assert (try c.report(patch)) == .Err(.TooLarge)
+        } else {
+            let id = c.report(patch)?
+            queued(c, id, if i == 3 { 12 } else { 10 + i }, size)
+            let .Reported { id: got, status } = at_limit(mut c)? else { fail .NativeFailure }
+            assert id == got && status == 204
+        }
+        empty_ledger(c)
+    }
+    for i in 0..4 {
+        let id = c.get_twin()?
+        queued(c, id, i + 13, 131072)
+        match at_limit(mut c)? {
+            .TwinFailed { id: got } => assert i == 2 && got == .Some(id),
+            .Twin { id: got, update } => {
+                assert i != 2 && got == .Some(id) && update.version == i + 2
+                if i < 2 { assert update.json.len() == 131071 + i }
+            },
+            _ => fail .NativeFailure,
+        }
+        empty_ledger(c)
+    }
+}
+
+priv fn call_limits(mut c: azure_iot.ModuleClient, port: u32)
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let opts = azure_iot.InvokeOptions { gateway_port: port, response_seconds: 7, connect_seconds: 2 }
+    let target = azure_iot.MethodTarget.Device { device: "leaf" }
+    assert (try c.invoke(target, "", "null", opts)) == .Err(.InvalidMethodName)
+    assert (try c.invoke(target, "bad", "", opts)) == .Err(.InvalidMethodPayload)
+    for i in 0..3 {
+        let name = std.text.repeat("n", 99 + i)
+        let payload = json_string(131071 + i)
+        if i == 2 {
+            assert (try c.invoke(target, name, "null", opts)) == .Err(.InvalidMethodName)
+            assert (try c.invoke(target, "large", payload, opts)) == .Err(.TooLarge)
+        } else {
+            let id = c.invoke(target, name, payload, opts)?
+            // Four path bytes, 85 bytes of fixed JSON and a 129 KiB response slot.
+            queued(c, id, 17 + i, 4 + 85 + name.len() + payload.len() + 132096)
+            let .MethodResult { id: got, status, payload: body } = at_limit(mut c)? else {
+                fail .NativeFailure
+            }
+            assert got == id && status == 200 && body == payload
+        }
+        empty_ledger(c)
+    }
+    for i in 0..5 {
+        let name = "envelope$i"
+        let id = c.invoke(target, name, "null", opts)?
+        queued(c, id, 19 + i, 4 + 85 + name.len() + 4 + 132096)
+        match at_limit(mut c)? {
+            .MethodResult { id: got, status, payload } => {
+                assert got == id && status == 200 && payload == "null"
+                assert i == 1 || i == 2 || i == 4
+            },
+            .MethodFailed { id: got, reason } => {
+                assert got == id && reason == .InvalidResponse && (i == 0 || i == 3)
+            },
+            _ => fail .NativeFailure,
+        }
+        empty_ledger(c)
+    }
+}
+
+priv fn boundaries(port: u32) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    let c = azure_iot.from_environment(azure_iot.Options {
+        receive_methods: true, watch_twin: true, max_pending: 1,
+    })?
+    errdefer azure_iot.close_quiet(move c)
+    let .Connected = at_limit(mut c)? else { fail .NativeFailure }
+    let .Twin { id, .. } = at_limit(mut c)? else { fail .NativeFailure }
+    assert id.is_none()
+    message_limits(mut c)?
+    patch_limits(mut c)?
+    call_limits(mut c, port)?
+    check_send(mut c, "", azure_iot.Message { body: [42] }, 24, 6, false)?
+    for i in 0..3 {
+        let .Method { request } = at_limit(mut c)? else { fail .NativeFailure }
+        if i < 2 {
+            assert request.name == std.text.repeat("r", 127 + i)
+            assert request.payload == json_string(131071 + i)
+        } else { assert request.name == "recover" && request.payload == "null" }
+        assert (try c.respond(request, 200, "")) == .Err(.InvalidMethodPayload)
+        assert (try c.respond(request, 200, json_string(131073))) == .Err(.TooLarge)
+        c.respond(request, 200, request.payload)?
+        empty_ledger(c)
+    }
+    let report = azure_iot.close(move c)
+    report.error.is_none() && report.unconfirmed.is_empty() && report.unread.is_empty()
+}
+
+// Refusing input latches overflow. Each subsequent row starts a new client.
+priv fn input_limits() -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    for row in 0..4 {
+        let c = azure_iot.from_environment(azure_iot.Options { receive_inputs: true })?
+        errdefer azure_iot.close_quiet(move c)
+        let .Connected = at_limit(mut c)? else { fail .NativeFailure }
+        if row < 3 {
+            for i in 0..2 {
+                let .Input { name, source_device, source_module, message } = at_limit(mut c)?
+                    else { fail .NativeFailure }
+                assert name == "input1" && source_device == "device" && source_module == "source"
+                if row == 0 { assert message.body.len() == 262143 + i }
+                if row == 1 {
+                    assert message.properties.len() == 1 && message.properties[0].key == "k"
+                    assert message.properties[0].value == std.text.repeat("%", 16355 + i)
+                }
+                if row == 2 { assert message.properties.len() == 63 + i }
+                empty_ledger(c)
+            }
+            let .Overflow = at_limit(mut c)? else { fail .NativeFailure }
+            assert (try c.send(azure_iot.Message { body: [] })) == .Err(.ReopenRequired)
+            empty_ledger(c)
+        } else {
+            let .Input { message, .. } = at_limit(mut c)? else { fail .NativeFailure }
+            assert message.properties.is_empty() && message.body.len() == 1
+            check_send(mut c, "", message, 1, 6, false)?
+        }
+        let result = azure_iot.close(move c)
+        if result.error.is_some() || !result.unconfirmed.is_empty() || !result.unread.is_empty() {
+            return false
+        }
+    }
+    true
+}

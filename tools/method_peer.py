@@ -10,6 +10,12 @@ from urllib.parse import parse_qsl
 from edge_peer import DIGEST, HOST, HUB, IDENTITY, PREFIX, certificate, require
 
 
+def boundary_string(size):
+    data = json.dumps("☀\n" + "x" * (size - 7), ensure_ascii=False).encode()
+    require(len(data) == size, "wrong JSON byte length")
+    return data
+
+
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = False
 
@@ -56,7 +62,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         response, connect = (30, 0) if name == "slow" else (7, 2)
         require(request["responseTimeoutInSeconds"] == response, "wrong response timeout")
         require(request["connectTimeoutInSeconds"] == connect, "wrong connect timeout")
-        if name == "echo":
+        if name in ("n" * 99, "n" * 100):
+            body = boundary_string(131071 + len(name) - 99)
+            require(request["payload"] == json.loads(body), "wrong boundary value")
+            self.reply(200, b'{"status":200,"payload":' + body + b"}")
+        elif name.startswith("envelope"):
+            require(request["payload"] is None, "unexpected payload")
+            data = b'{"status":200,"payload":null}'
+            case = int(name.removeprefix("envelope"))
+            if case == 0:
+                data = b'{"status":200,"payload":' + boundary_string(131073) + b"}"
+            if 1 <= case <= 3:
+                data = data.ljust(132094 + case)
+            self.reply(200, data)
+        elif name == "echo":
             expected = {"values": [None, "☀", 12345678901234567890]}
             require(request["payload"] == expected, "wrong payload")
             require(server.release.wait(6), "blocked the MQTT loop")
