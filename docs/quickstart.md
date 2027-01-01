@@ -65,7 +65,8 @@ access for the initial downloads and a free loopback TCP port 8883.
 | Missing or symlinked `libazure_iot_edge_v3.a`, or a linker error | Check the installer revision and run the installed checker from the consumer. Set `LIBRARY_PATH` only from its successful output. For a damaged install use a fresh prefix, then rebuild. |
 | Requires Linux AMD64, ABI or target mismatch, or an illegal instruction | Check `uname -m`, CPU features and the loader. Use a supported native host. Install the archive for the exact commit and rebuild there. Renaming a library cannot change its ABI. |
 | `Error.MissingEnvironment` or `Error.InvalidEnvironment` | The filter expects the runtime's stable module environment and workload socket. Use the local harness below or fix the module's deployment. Do not supply a connection string. |
-| Delivery unconfirmed or no matching PUBACK | Keep polling the same client while its deadline permits. Inspect connectivity and pending IDs, then drain and close. Treat uncertain delivery as possible success. Deduplicate by stable message ID before retrying. |
+| No matching PUBACK while a send is in flight | Keep polling the open client while its deadline permits. Inspect connectivity and pending IDs, then drain and close. |
+| The filter prints `Delivery unconfirmed` and exits 2 | The filter has already closed its client. The peer may have received the message. Check the receiver and deduplicate by stable message ID before retrying with a fresh client. |
 
 For a repeatable recovery check continue in the same shell **before**
 moving the SDK aside for the offline rebuild. The harness rejects bad
@@ -78,6 +79,7 @@ unconfirmed send was detected.
 set -eu
 (
   cd "$work/sdk"
+  unset LIBRARY_PATH
   make setup-native sdk-build
   python3 -E -s -B tools/verify_edge.py --filter "$work/filter-app" \
     --case environment --case lost-ack --case forward
