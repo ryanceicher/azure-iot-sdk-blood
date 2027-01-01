@@ -43,7 +43,9 @@ reconnect and unconfirmed shutdown.
 
 **Evidence boundary.** This is an unreleased SDK with local simulation
 evidence. Input is acknowledged when copied into memory. A peer PUBACK
-does not prove routed delivery or cloud ingestion. A separate Linux AMD64 VM run on
+does not prove routed delivery or cloud ingestion. In the separate
+[Edge Hub 1.6.8 routing test](docs/routing.md), an independent sink
+observed default and named outputs. A Linux AMD64 VM run on
 Edge Hub 1.6.8 verified incoming direct methods, including out-of-order
 answers, overload and expiry. On that gateway a Blood caller also invoked a
 second module and a temporary MQTT device. The [API guide](docs/client.md#invoke-a-direct-method)

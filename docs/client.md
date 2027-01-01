@@ -216,9 +216,11 @@ Inputs allow a 256 KiB body plus 16 KiB metadata including name and source.
 An uncopyable input or exhausted receive budget latches `Overflow`. The
 adapter withholds the input PUBACK and refuses later inputs on that
 connection. Drain already copied results and close. Further valid submissions
-fail with `ReopenRequired` even when the pending budget is full. Redelivery
-is unverified. The separate reserved operation
-slots allow terminal results to survive pressure on incoming events.
+fail with `ReopenRequired` even when the pending budget is full. In the
+[isolated routing test](routing.md), Edge Hub 1.6.8 redelivered a refused
+input after the filter reopened with more capacity. Applications cannot
+rely on redelivery or its timing. Separate reserved operation slots allow
+terminal results to survive pressure on incoming events.
 
 ## Receive direct methods
 

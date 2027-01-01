@@ -132,7 +132,7 @@ that all C# overloads or exceptions are interchangeable.
 | open | OpenAsync | 283, 291 | Establish a session, fail authentication or cancel. | `poll` drives the handshake. `Connected`, a refusal or a caller deadline are distinct. | supported | simulated | forward, refused, stalled |
 | close | CloseAsync | 297, 305 | Request close. A wait can be cancelled. | Caller drains or stops. `close` returns unread results and remaining uncertain IDs. | supported | simulated | offline, lost-ack, timeout |
 | complete | CompleteAsync | 313, 323, 331, 341 | Complete by lock token or message. MQTT QoS 1 requires ordered completion. QoS 0 disallows it. | No lock token after admission. The module callback settles synchronously. | deferred | unverified | - |
-| abandon | AbandonAsync | 349, 359, 366, 376 | Abandon by token or message. MQTT throws `NotSupportedException`. | No manual settlement. Redelivery after overload is unknown. | deferred | unverified | - |
+| abandon | AbandonAsync | 349, 359, 366, 376 | Abandon by token or message. MQTT throws `NotSupportedException`. | No manual settlement. Redelivery after overload is not guaranteed. | deferred | unverified | - |
 | send | SendEventAsync | 400, 425 | Send on default route. Fault or cancel on failure. | `send` returns an ID or an admission error. Match delivery, including timeout, by ID. | supported | simulated | multiple, offline, timeout |
 | batch | SendEventBatchAsync | 434, 445 | MQTT sends sequentially. Interruption can leave partial progress. | Use individual IDs. No batch or atomicity contract. | deferred | unverified | - |
 | method | SetMethodHandlerAsync | 458, 471 | Register or replace named handler. Invocation needs a response in time. | Opt into method events, dispatch by name and respond once. Bounded reply lifetime, no handler registry. | limited | simulated | methods, method-limits, method-reconnect, method-opt-out, method-timeout |
@@ -154,7 +154,7 @@ that all C# overloads or exceptions are interchangeable.
 
 1. **Local acceptance** reserves count and byte capacity and returns a Blood operation ID. The stalled case demonstrates that this can precede CONNACK.
 2. **Peer acknowledgement** is a corresponding QoS 1 PUBACK. The peer tests exercise delayed, wrong, missing, reversed and retried acknowledgements. Duplicates are possible.
-3. **Routed delivery** needs an independent downstream observer and a real route. Unverified.
+3. **Routed delivery** needs an independent downstream observer and a real route. In a separate [Edge Hub 1.6.8 lab](routing.md), the sink received both default and named outputs. With the named route removed, the sender still received a PUBACK while the sink saw no matching message during the observation window. A new message arrived after route restoration.
 4. **Cloud ingestion** needs a separate, authorized cloud-side observation. Unverified.
 
 The [C# MQTT completion code](https://github.com/Azure/azure-iot-sdk-csharp/blob/a1b4c00c3b8c47967fdafce90be8c53d62b5d16b/iothub/device/src/Transport/Mqtt/MqttTransportHandler.cs#L380-L432)
