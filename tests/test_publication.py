@@ -126,3 +126,23 @@ class PublicationTests(GitFixture):
         leak = self.commit()
         self.git("replace", leak, base)
         self.scan("history", "--tip", leak, problem=leak)
+
+    def test_text_with_document_header_is_scanned_in_blobs_and_messages(self):
+        parent = self.commit()
+        for header in (b"%PDF-1.4", b"%!PS-Adobe-3.0"):
+            text = header + b"\n" + TOKEN + b"\n"
+            with self.subTest(header=header, source="message"):
+                self.stage("sample.txt", header + b"\nclean\n")
+                tip = self.commit(text.decode())
+                self.scan(
+                    "history",
+                    "--tip",
+                    tip,
+                    "--base",
+                    parent,
+                    problem="possible secret in commit message",
+                )
+                parent = tip
+            with self.subTest(header=header, source="file"):
+                self.stage("sample.txt", text)
+                self.scan("index", problem="possible secret in blob")

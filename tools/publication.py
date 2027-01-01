@@ -57,6 +57,15 @@ def outgoing(tips, bases):
     return git("rev-list", "--reverse", *tips, "--not", *bases, "--").decode().splitlines()
 
 
+def write_text_input(path, data):
+    # Gitleaks applies MIME sniffing before its text rules, even to .txt files.
+    # Give each opaque copy a neutral first line so a document header cannot hide text.
+    if b"\0" in data:
+        raise ValueError("binary content cannot be scanned. Keep build output in dist/")
+    data.decode("utf-8")
+    path.write_bytes(b"Source text\n" + data)
+
+
 def snapshot(directory, revision, seen):
     """Read blobs, never paths from an untrusted tree. Deduplicate across commits."""
     location = revision or "index"
@@ -65,7 +74,7 @@ def snapshot(directory, revision, seen):
         env["GIT_INDEX_FILE"] = str(directory / "index")
         git("read-tree", revision, env=env)
         message = git("show", "-s", "--format=%B", revision, "--")
-        (directory / "scan" / f"{revision}.message.txt").write_bytes(message)
+        write_text_input(directory / "scan" / f"{revision}.message.txt", message)
     paths = None if revision else staged_paths()
     # Check history against the policy checkout, even if a commit removes its
     # ignore rules. For local index checks use only the staged rules.
@@ -93,10 +102,7 @@ def snapshot(directory, revision, seen):
             )
         if oid not in seen:
             data = git("cat-file", "blob", oid)
-            if b"\0" in data:
-                raise ValueError(f"{location} contains binary output. Move it to dist/")
-            data.decode("utf-8")
-            (directory / "scan" / f"{oid}.txt").write_bytes(data)
+            write_text_input(directory / "scan" / f"{oid}.txt", data)
             seen[oid] = location
 
 
