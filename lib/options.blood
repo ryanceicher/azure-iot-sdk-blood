@@ -1,0 +1,119 @@
+namespace azure_iot
+
+@derive(Eq, Show)
+pub enum Error {
+    MissingEnvironment { variable: str },
+    InvalidEnvironment { variable: str },
+    AmbiguousCredentials,
+    EnvironmentChanged,
+    InvalidOptions,
+    Busy,
+    IncompatibleAdapter,
+    WorkloadUnavailable,
+    InvalidOutput,
+    InvalidProperty,
+    InvalidPatch,
+    TooLarge,
+    Backpressure,
+    ReopenRequired,
+    NativeFailure,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Retry { None, ExponentialWithJitter }
+
+/// A session uses MQTT over TLS on TCP port 8883. Inputs and desired updates
+/// are opt-in so a send-only client never accepts routed inputs inadvertently.
+@derive(Copy)
+pub struct Options {
+    pub receive_inputs: bool = false,
+    pub watch_twin: bool = false,
+    pub max_pending: u64 = 32,
+    pub max_pending_bytes: u64 = 1048576,
+    pub max_incoming: u64 = 32,
+    pub max_incoming_bytes: u64 = 1048576,
+    pub retry: Retry = .ExponentialWithJitter,
+    /// Zero lets the backend retry without an overall time limit.
+    pub retry_seconds: u64 = 0,
+    /// MQTT CONNACK wait. This does not bound the workload API or a send.
+    pub connect_seconds: u32 = 30,
+}
+
+priv fn settings(options: Options) -> Settings fails { Error } {
+    if options.max_pending == 0 || options.max_pending > 1024 ||
+       options.max_incoming == 0 || options.max_incoming > 1024 ||
+       options.max_pending_bytes == 0 || options.max_pending_bytes > 67108864 ||
+       options.max_incoming_bytes == 0 || options.max_incoming_bytes > 67108864 ||
+       options.retry_seconds > 4294967295 || options.connect_seconds == 0 ||
+       options.connect_seconds > 65535 {
+        fail .InvalidOptions
+    }
+    Settings {
+        max_pending: options.max_pending,
+        max_events: options.max_incoming,
+        max_bytes: options.max_incoming_bytes,
+        retry_seconds: options.retry_seconds,
+        retry: if options.retry == .None { 0 } else { 1 },
+        inputs: if options.receive_inputs { 1 } else { 0 },
+        watch_twin: if options.watch_twin { 1 } else { 0 },
+        connect_seconds: options.connect_seconds,
+    }
+}
+
+// Restrict path segments to the unescaped subset the LL backend interpolates
+// safely into workload URLs and MQTT topics.
+priv fn safe_segment(value: str, extra: str) -> bool {
+    if value.is_empty() || value == "." || value == ".." { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b > 127 || (!std.text.is_ascii_alnum(b) && !extra.contains(value[i..i + 1])) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn host_name(value: str, hub: bool) -> bool {
+    if value.len() > 253 || (hub && !value.contains(".")) { return false }
+    for label in value.split(".") {
+        if label.len() > 63 || label.starts_with("-") || label.ends_with("-") ||
+           !safe_segment(label, if hub { "-" } else { "-_" }) { return false }
+    }
+    true
+}
+
+priv fn valid_env(name: str, value: str) -> bool {
+    match name {
+        "IOTEDGE_AUTHSCHEME" => value == "sasToken",
+        "IOTEDGE_WORKLOADURI" => value.starts_with("unix:///") && value.len() > 8 &&
+            value.len() < 115 && !value.ends_with("/") &&
+            !value.contains("\x00") && !value.contains("?") && !value.contains("#"),
+        "IOTEDGE_IOTHUBHOSTNAME" => host_name(value, true),
+        "IOTEDGE_GATEWAYHOSTNAME" => host_name(value, false),
+        _ => value.len() <= 128 && safe_segment(value, "-._~"),
+    }
+}
+
+priv fn environment() -> std.bytes.Bytes needs { std.sys.Env } fails { Error } {
+    if std.sys.Env.var("EdgeHubConnectionString").is_some() ||
+       std.sys.Env.var("IotHubConnectionString").is_some() {
+        fail .AmbiguousCredentials
+    }
+    let out = std.bytes.Bytes.new()
+    for name in ["IOTEDGE_IOTHUBHOSTNAME", "IOTEDGE_GATEWAYHOSTNAME", "IOTEDGE_DEVICEID",
+                 "IOTEDGE_MODULEID", "IOTEDGE_MODULEGENERATIONID", "IOTEDGE_AUTHSCHEME",
+                 "IOTEDGE_WORKLOADURI"] {
+        let text = std.sys.Env.var_strict(name) catch {
+            _ => fail .InvalidEnvironment { variable: name.clone() },
+        }
+        let .Some(value) = text else {
+            fail .MissingEnvironment { variable: name.clone() }
+        }
+        if !valid_env(name, value) {
+            fail .InvalidEnvironment { variable: name.clone() }
+        }
+        out.push_str(value)
+        out.push_byte(0)
+    }
+    out
+}

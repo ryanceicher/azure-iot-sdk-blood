@@ -59,11 +59,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure Clang and LLD 18 are available
+      - name: Install the compiler and native development libraries
         run: |
-          if ! test -x "$BLOOD_CC" || ! test -x /usr/lib/llvm-18/bin/ld.lld; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang-18 lld-18
-          fi
-      - name: Verify the pinned compiler and run a frozen smoke test
-        run: make setup-blood blood-check
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 build-essential \
+            cmake openssl libssl-dev libcurl4-openssl-dev uuid-dev
+      - name: Prepare pinned dependencies
+        run: make setup-blood setup-native
+      - name: Check the compiler, SDK and standalone consumer with local peers
+        run: make blood-check sdk-check

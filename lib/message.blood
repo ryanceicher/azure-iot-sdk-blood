@@ -1,0 +1,72 @@
+namespace azure_iot
+
+priv const MAX_BODY: u64 = 262144
+priv const MAX_META: u64 = 16384
+priv const MAX_PROPERTIES: u64 = 64
+
+pub struct Property {
+    pub key: str,
+    pub value: str,
+}
+
+/// A binary body and owned properties. Empty system strings are omitted.
+pub struct Message {
+    pub body: Vec<u8>,
+    pub message_id: str = "",
+    pub correlation_id: str = "",
+    pub content_type: str = "",
+    pub content_encoding: str = "",
+    pub properties: Vec<Property> = [],
+}
+
+priv fn put_field(mut out: std.bytes.Bytes, s: str) fails { Error } {
+    if s.len() >= MAX_META - out.len() { fail .TooLarge }
+    for i in 0..s.len() {
+        if s.byte(i) < 32 || s.byte(i) > 126 { fail .InvalidProperty }
+    }
+    out.push_str(s)
+    out.push_byte(0)
+}
+
+priv fn metadata(output: str, message: Message) -> std.bytes.Bytes fails { Error } {
+    if message.body.len() > MAX_BODY || message.properties.len() > MAX_PROPERTIES {
+        fail .TooLarge
+    }
+    let out = std.bytes.Bytes.new()
+    put_field(mut out, output)?
+    put_field(mut out, message.message_id)?
+    put_field(mut out, message.correlation_id)?
+    put_field(mut out, message.content_type)?
+    put_field(mut out, message.content_encoding)?
+    for i in 0..message.properties.len() {
+        let p = message.properties[i]
+        if p.key.is_empty() || p.key.starts_with("$") { fail .InvalidProperty }
+        for j in 0..i {
+            if p.key == message.properties[j].key { fail .InvalidProperty }
+        }
+        put_field(mut out, p.key)?
+        put_field(mut out, p.value)?
+    }
+    if message.body.len() + out.len() > MAX_BODY { fail .TooLarge }
+    out
+}
+
+priv fn input_event(move body: Vec<u8>, meta: [u8]) -> Event fails { Error } {
+    let text = std.text.from_utf8_slice(meta) catch { _ => fail .NativeFailure }
+    let fields = text.split("\x00")
+    if fields.len() < 8 || fields.len() % 2 != 0 || fields.len() > 8 + 2 * MAX_PROPERTIES ||
+       !fields[fields.len() - 1].is_empty() { fail .NativeFailure }
+    let properties: Vec<Property> = []
+    for i in 0..((fields.len() - 8) / 2) {
+        properties.push(Property { key: fields[7 + 2 * i].clone(), value: fields[8 + 2 * i].clone() })
+    }
+    .Input {
+        name: fields[0].clone(),
+        source_device: fields[1].clone(),
+        source_module: fields[2].clone(),
+        message: Message {
+            body, message_id: fields[3].clone(), correlation_id: fields[4].clone(),
+            content_type: fields[5].clone(), content_encoding: fields[6].clone(), properties,
+        },
+    }
+}

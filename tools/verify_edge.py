@@ -1,0 +1,358 @@
+"""Exercise real Blood binaries against local, disposable Edge protocol fixtures."""
+
+import argparse
+import json
+import platform
+import signal
+import ssl
+import subprocess
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+import blood_toolchain as tool
+import native
+from edge_peer import (
+    DESIRED,
+    GET,
+    HOST,
+    INPUTS,
+    REPORT,
+    TELEMETRY,
+    TWIN_RES,
+    certificate,
+    laboratory,
+    require,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+BODY = bytes(range(256))
+SOURCE = {"$.cdid": "device", "$.cmid": "source"}
+PROPERTIES = {
+    "$.mid": "message-42",
+    "$.cid": "a/42 &+",
+    "$.ce": "binary",
+    "$.ct": "application/octet-stream",
+    "tag": "v =%x",
+    "other key": "one + two",
+}
+
+
+def finish(child, code=0, expected=b"", timeout=6):
+    out, err = child.communicate(timeout=timeout)
+    require(child.returncode == code, f"module exited {child.returncode}, expected {code}")
+    require(not out and err == expected, "unexpected module diagnostics")
+
+
+def configuration(lab, app):
+    for name, value, error in [
+        ("IOTEDGE_MODULEID", None, "MissingEnvironment"),
+        ("IOTEDGE_MODULEID", "a/b", "InvalidEnvironment"),
+        ("IOTEDGE_AUTHSCHEME", "unsupported", "InvalidEnvironment"),
+        ("IOTEDGE_WORKLOADURI", "http://invalid", "InvalidEnvironment"),
+        ("IOTEDGE_WORKLOADURI", "unix://relative.sock", "InvalidEnvironment"),
+        ("IOTEDGE_DEVICEID", "", "InvalidEnvironment"),
+        ("EdgeHubConnectionString", "unused", "AmbiguousCredentials"),
+        ("IotHubConnectionString", "unused", "AmbiguousCredentials"),
+    ]:
+        env = lab.env.copy()
+        if value is None:
+            del env[name]
+        else:
+            env[name] = value
+        expected = f"Open failed: Error.{error}"
+        if error != "AmbiguousCredentials":
+            expected += " { variable: " + name + " }"
+        with lab.run(app, env=env) as child:
+            finish(child, 1, (expected + "\n").encode())
+    require(lab.workload.trust_requests == 0, "bad environment reached the workload")
+    lab.workload.trust_status = 500
+    with lab.run(app) as child:
+        finish(child, 1, b"Open failed: Error.WorkloadUnavailable\n")
+    require(
+        lab.workload.trust_requests == 1 and not lab.workload.signatures, "trust failure ignored"
+    )
+
+
+def offline(lab, app):
+    with lab.run(app, "offline") as child:
+        finish(child)
+    require(lab.workload.trust_requests == 2, "expected two independent trust requests")
+    require(not lab.workload.signatures, "offline queueing unexpectedly started MQTT")
+
+
+def bad_tls(lab, app, wrong_name):
+    if wrong_name:
+        lab.tls, lab.workload.certificate = certificate(lab.folder, "127.0.0.2")
+    else:
+        _, lab.workload.certificate = certificate(lab.folder, HOST)
+    with lab.run(app, "tls") as child:
+        try:
+            with lab.accept():
+                raise ValueError("invalid TLS peer was accepted")
+        except ssl.SSLError as exc:
+            # The pinned client can close immediately instead of sending a TLS alert.
+            require(
+                exc.reason
+                in {
+                    "UNEXPECTED_EOF_WHILE_READING",
+                    "TLSV1_ALERT_UNKNOWN_CA",
+                    "SSLV3_ALERT_BAD_CERTIFICATE",
+                },
+                "unexpected TLS error",
+            )
+        finish(child)
+    require(not lab.sessions and lab.workload.trust_requests == 1, "expected failed TLS handshake")
+
+
+def bad_signer(lab, app):
+    lab.workload.sign_status = 500
+    with lab.run(app, "sign-failed") as child:
+        finish(child, timeout=8)
+    require(lab.workload.signatures, "no sign request")
+    lab.listener.settimeout(0.1)
+    try:
+        conn, _ = lab.listener.accept()
+    except TimeoutError:
+        return
+    conn.close()
+    raise ValueError("sign failure was followed by a connection attempt")
+
+
+def refused(lab, app):
+    with lab.run(app, "refused") as child, lab.accept() as peer:
+        peer.connack(5)
+        finish(child)
+
+
+def output(peer, body=BODY, props=None, *, duplicate=False):
+    topic, payload, mid = peer.publication()
+    require(topic.startswith(TELEMETRY), "unexpected telemetry topic")
+    require(payload == body, "binary payload changed")
+    fields = parse_qsl(topic.removeprefix(TELEMETRY), keep_blank_values=True, strict_parsing=True)
+    expected = {**PROPERTIES, "$.on": "output1"} if props is None else props
+    require(len(fields) == len(expected) and dict(fields) == expected, "telemetry metadata changed")
+    require(mid != 0, "expected QoS 1 telemetry")
+    require(peer.stats["publications"][-1]["dup"] == duplicate, "unexpected MQTT DUP flag")
+    return mid
+
+
+def route(lab, app, *, lost=False):
+    args = ["lost"] if lost else []
+    with lab.run(app, *args) as child, lab.accept() as peer:
+        peer.ready()
+        peer.input(BODY, {**SOURCE, **PROPERTIES})
+        mid = output(peer)
+        require(peer.acks == [7], "missing or repeated input acknowledgement")
+        if lost:
+            # The consumer checks that capacity stays reserved and close returns ID 1.
+            peer.ack(mid % 65535 + 1)
+            finish(child)
+        else:
+            # No successful exit until the matching PUBACK.
+            try:
+                child.wait(timeout=0.15)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                raise ValueError("consumer finished before peer acknowledgement")
+            peer.ack(mid)
+            finish(child, expected=b"Peer acknowledged output1\n")
+
+
+def stall(lab, app):
+    with lab.run(app, "stall") as child, lab.accept():
+        # Deliberately withhold CONNACK. An accepted send remains unresolved.
+        finish(child)
+
+
+def no_retry(lab, app):
+    with lab.run(app, "no-retry") as child, lab.accept():
+        # Wait through a short CONNACK timeout and observe RetryExpired.
+        finish(child, timeout=10)
+
+
+def send_timeout(lab, app):
+    with lab.run(app, "timeout") as child, lab.accept() as peer:
+        peer.connack()
+        mid = output(peer, b"\x00*\xff", {})
+        peer.sock.settimeout(75)
+        resent = output(peer, b"\x00*\xff", {}, duplicate=True)
+        require(resent == mid and not peer.subscriptions, "unexpected retry or subscription")
+        finish(child, timeout=80)
+
+
+def overflow(lab, app):
+    with lab.run(app, "overflow") as child, lab.accept() as peer:
+        peer.ready()
+        peer.input(BODY, SOURCE)
+        peer.input(b"x", SOURCE, mid=8)
+        try:
+            while True:
+                require(peer.receive() is None, "input beyond limit was forwarded")
+        except (EOFError, ConnectionResetError):
+            pass
+        finish(child)
+        require(not peer.acks, "acknowledged a refused input or its successor")
+
+
+def multi(lab, app):
+    with lab.run(app, "multi") as child, lab.accept() as peer:
+        peer.ready()
+        peer.input(BODY, {**SOURCE, **PROPERTIES})
+        first = output(peer)
+        peer.input(b"", {**SOURCE, "empty": ""}, name="other", mid=8)
+        second = output(peer, b"", {"empty": ""})
+        require(first != second and peer.acks == [7, 8], "bad input/output IDs")
+        peer.ack(second)
+        peer.ack(first)
+        finish(child)
+
+
+def restart(lab, app):
+    with lab.run(app, "restart") as child:
+        with lab.accept() as peer:
+            peer.ready()
+            peer.input(BODY, {**SOURCE, **PROPERTIES})
+            initial = output(peer)
+            require(peer.acks == [7], "input not acknowledged before disconnect")
+        # Drop the first connection after PUBLISH but before PUBACK.
+        with lab.accept(timeout=12) as peer:
+            peer.sock.settimeout(75)
+            peer.ready()
+            mid = output(peer, duplicate=True)
+            require(mid == initial, "reconnect changed the in-flight packet ID")
+            peer.ack(mid)
+            peer.input(b"", SOURCE, name="other", mid=8)
+            peer.ack(output(peer, b"", {"empty": ""}))
+            require(peer.acks == [8], "subscription did not recover")
+            finish(child)
+
+
+def twin_request(peer, prefix, status, payload, expected=b""):
+    topic, body, mid = peer.publication()
+    require(topic.startswith(prefix + "?$rid=") and body == expected, "wrong twin request")
+    require(TWIN_RES + "#" in peer.subscriptions, "twin response subscription missing")
+    if mid:
+        peer.ack(mid)
+    rid = topic.split("?$rid=", 1)[1]
+    require(rid.isdecimal(), "invalid twin request identifier")
+    peer.publish(TWIN_RES + str(status) + "/?$rid=" + rid, payload)
+
+
+def twins(lab, app):
+    with lab.run(app, "twins") as child, lab.accept() as peer:
+        peer.connack()
+        twin_request(peer, GET, 200, b'{"desired":{"$version":1},"reported":{}}')
+        while DESIRED + "#" not in peer.subscriptions:
+            require(peer.receive() is None, "unexpected twin request")
+        require(INPUTS not in peer.subscriptions, "send-only session subscribed to inputs")
+        for index, version in enumerate([2, 2, 4]):
+            payload = json.dumps({"threshold": 42, "$version": version}).encode()
+            peer.publish(DESIRED + "?$version=" + str(version), payload)
+            if index == 0:
+                twin_request(peer, REPORT, 204, b"", b'{"ready":true}')
+        twin_request(peer, GET, 200, b'{"desired":{"$version":4},"reported":{}}')
+        twin_request(peer, REPORT, 400, b"{}", b'{"ready":false}')
+        twin_request(peer, GET, 500, b'{"error":"unavailable"}')
+        finish(child)
+
+
+SCENARIOS = {
+    "environment": (configuration, "filter"),
+    "offline": (offline, "exercise"),
+    "trust": (lambda lab, app: bad_tls(lab, app, False), "exercise"),
+    "hostname": (lambda lab, app: bad_tls(lab, app, True), "exercise"),
+    "signer": (bad_signer, "exercise"),
+    "refused": (refused, "exercise"),
+    "stalled": (stall, "exercise"),
+    "no-retry": (no_retry, "exercise"),
+    "lost-ack": (lambda lab, app: route(lab, app, lost=True), "exercise"),
+    "overflow": (overflow, "exercise"),
+    "multiple": (multi, "exercise"),
+    "twins": (twins, "exercise"),
+    "restart": (restart, "exercise"),
+    "timeout": (send_timeout, "exercise"),
+    "forward": (route, "filter"),
+}
+
+
+def deadline(signum, frame):
+    raise RuntimeError("scenario exceeded its wall-clock deadline")
+
+
+def verify(binaries, scenarios):
+    directory = ROOT / "dist/verification"
+    directory.mkdir(parents=True, exist_ok=True)
+    started = datetime.now(UTC)
+    path = directory / (started.strftime("%Y%m%dT%H%M%S.%fZ") + ".json")
+    print(f"Local simulation record {path}", flush=True)
+    results = {}
+    record = {
+        "started": started.isoformat(),
+        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)),
+        "blood_pin": tool.pin(),
+        "azure_c_pin": native.REVISION,
+        "edge_reference": "1.6.8",
+        "edge_runtime": None,
+        "peer_python": platform.python_version(),
+        "peer_openssl": ssl.OPENSSL_VERSION,
+        "fixture_sha256": tool.digest(ROOT / "tools/edge_peer.py").hex(),
+        "driver_sha256": tool.digest(Path(__file__)).hex(),
+        "requested_transport": "MQTT/TLS/TCP",
+        "requested_cases": list(scenarios),
+        "results": results,
+    }
+    previous = signal.signal(signal.SIGALRM, deadline)
+    try:
+        for name in scenarios:
+            test, program = SCENARIOS[name]
+            app = binaries[program]
+            timeout = {"restart": 100, "timeout": 155}.get(name, 30)
+            result = results[name] = {
+                "evidence": "simulated",
+                "status": "failed",
+                "deadline_s": timeout,
+            }
+            start = time.monotonic()
+            signal.alarm(timeout)
+            try:
+                result["binary_sha256"] = tool.digest(app).hex()
+                with laboratory() as lab:
+                    try:
+                        test(lab, app)
+                    finally:
+                        result.update(
+                            trust_requests=lab.workload.trust_requests,
+                            sign_requests=lab.workload.sign_requests,
+                            observed_transport="MQTT/TLS/TCP" if lab.sessions else None,
+                            sessions=lab.sessions,
+                        )
+                result["status"] = "passed"
+            finally:
+                signal.alarm(0)
+                result["elapsed_s"] = round(time.monotonic() - start, 3)
+                # Save each completed or failed attempt without credentials, message
+                # bodies, process output, temporary paths or exception text.
+                path.write_text(json.dumps(record, indent=2) + "\n")
+            print(
+                f"Passed {name} ({len(lab.sessions)} MQTT sessions, {result['elapsed_s']}s)",
+                flush=True,
+            )
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+    return results
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
+    parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
+    parser.add_argument("--case", action="append", choices=SCENARIOS)
+    args = parser.parse_args()
+    verify(
+        {"filter": args.filter, "exercise": args.exercise},
+        dict.fromkeys(args.case) if args.case else SCENARIOS,
+    )

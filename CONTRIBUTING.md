@@ -8,23 +8,24 @@ use [private reporting](SECURITY.md#report-privately). Follow our
 ## Trusted setup
 
 Use Linux AMD64, Git 2.42 or newer, GNU Make and CPython 3.11–3.14 with venv
-and pip. Work from an up-to-date remote default branch. Choose a short topic
+and pip. Install Clang with matching LLD, a C and C++ build toolchain, GNU
+binutils, CMake, OpenSSL, curl and UUID development headers. On Ubuntu 24.04
+the native packages are `clang-18 lld-18 build-essential cmake openssl libssl-dev libcurl4-openssl-dev uuid-dev`.
+Work from an up-to-date remote default branch. Choose a short topic
 name and a new directory for each change.
 
 ```sh
 git fetch origin main
 git worktree add --no-track -b docs/setup-example ../blood-iot-setup origin/main
 cd ../blood-iot-setup
-make setup-tools
-make setup-blood
-make doctor
-make install-hooks
+make setup-worktree
 make check
 ```
 
 Review the source before running setup. It downloads hash-pinned developer
-tools into `.venv/tools`. See the [Blood toolchain guide](docs/toolchain.md) for Clang and LLD requirements.
-Ordinary checks run offline. Hooks are shared by all
+tools into `.venv/tools` and builds the pinned [native dependency](docs/architecture.md#native-boundary)
+under `dist/native/`. See the [Blood toolchain guide](docs/toolchain.md) for Clang and LLD requirements.
+Ordinary checks run offline and need a free loopback port 8883. Hooks are shared by all
 worktrees of this clone and execute code from the active checkout. Use a separate
 disposable clone for untrusted work. Provision each trusted worktree before committing.
 
@@ -41,8 +42,10 @@ The tracked [project settings](t3.json) default new threads to linked worktrees.
 Review the configuration and trust the clone and its origin before enabling
 project scripts. **Setup Worktree** runs synchronously for a clean topic branch
 at the local `origin/main` revision. It calls `make setup-worktree`, which installs
-the pinned tools, verifies Blood, copies the official skill, installs the shared
-hooks and runs the doctor. Initial setup requires network access.
+the pinned tools, verifies Blood, copies the official skill, builds the native
+SDK and adapter, installs the shared hooks and runs the doctor. Initial setup
+requires network access. On an existing worktree run `make setup-native`
+once before the first SDK check.
 
 T3 loads the [setup check](tools/worktree_setup.py) from the exact
 `refs/remotes/origin/main` commit. It requires a topic branch at that commit,
@@ -66,6 +69,9 @@ These scripts also work as `make doctor` and `make check` without T3 Code.
 - Stage the intended files. Run `make repo-check` for a quick check of the
   index, then `make check` for the full suite. Review `git diff --cached`.
   Put generated output in `dist/`. Keep credentials outside the checkout.
+- Use [the verification procedure](.agents/skills/verify-azure-iot-sdk-blood/SKILL.md)
+  for individual SDK cases. The full check exercises the real backend timeout
+  and takes several minutes. Keep Azure credentials out of local tests.
 - Compare the same scenario on the base and the candidate, including a
   deliberate failure for a new rule. Use synthetic data and a disposable remote.
   Record what happened and how you restored the passing state.

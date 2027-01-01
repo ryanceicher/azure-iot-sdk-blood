@@ -43,7 +43,7 @@ Blood, then run `blood guide`, `blood guide list` and `blood --version`.
 
 ## What the smoke test proves
 
-The workspace has no library members yet. `make blood-check` generates a
+`make blood-check` generates a
 temporary package with `blood new` and isolates its home, caches and credentials.
 It creates a lockfile, fetches dependencies, checks offline availability,
 and runs frozen check, lint, test and release build commands in sequence.
@@ -51,9 +51,28 @@ The gate rejects diagnostics, lint advice, cached verdicts, missing tests and
 changes to the lock. It also executes the binary and checks its exact output.
 The sample has zero third-party dependencies. It tests the compiler only.
 
-`make check` combines `make repository-check` and `make blood-check`.
-CI runs these in separate Linux AMD64 jobs. Project toolchain commands share a
-per-user lock across worktrees. Run manual compiler commands one at a time.
+## Checking the module package
+
+The workspace includes [azure_iot](../lib/package.blood), the
+[filter](../examples/filter/package.blood) and a [scenario application](../tests/module/package.blood).
+Run `make setup-native` once after installing the
+[native prerequisites](../CONTRIBUTING.md#trusted-setup). The setup downloads
+source and builds the private prefix. `make native` rebuilds the local adapter
+offline. If the pinned revision or build configuration changes, inspect and
+move aside the old `dist/native/sdk` before rerunning setup.
+
+`make sdk-build` rebuilds the adapter, checks, lints and runs the workspace
+tests in release mode, compares the public signatures and builds both
+applications. `make sdk-check` also resolves a disposable Git package with
+an isolated home and package cache, checks the grants and removes access to
+the source. It verifies that a consumer cannot read the private handle,
+clone a client, reuse a closed client or leave one unconsumed, then builds
+offline and runs the [local scenarios](client.md).
+
+`make check` combines `make repository-check`, `make blood-check` and
+`make sdk-check`. CI splits repository checks from the Linux AMD64
+compiler and SDK job. Project toolchain commands share a per-user lock
+across worktrees. Run manual compiler commands one at a time.
 
 ## Updating the pin
 

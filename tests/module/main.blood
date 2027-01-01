@@ -1,0 +1,311 @@
+namespace exercise
+
+// A black-box consumer. Only the public azure_iot package and std are available.
+priv fn busy() -> bool needs { std.sys.Env, azure_iot.Edge } {
+    let other = azure_iot.from_environment() catch { e => return e == .Busy }
+    azure_iot.close_quiet(move other)
+    false
+}
+
+priv fn count_limits() needs { std.sys.Env, azure_iot.Edge } fails { azure_iot.Error } {
+    let options = azure_iot.Options { max_pending: 3 }
+    let first = azure_iot.from_environment(options)?
+    errdefer azure_iot.close_quiet(move first)
+    assert busy()
+    let message = azure_iot.Message { body: [0, 255, 0] }
+    let sent = first.send(message)?
+    let read = first.get_twin()?
+    let patch = first.report("{}")?
+    assert first.pending() == 3
+    assert (try first.send(message)) == .Err(.Backpressure)
+    let result = azure_iot.close(move first)
+    assert result.error.is_none() && result.unread.is_empty()
+    assert result.unconfirmed.len() == 3
+    assert result.unconfirmed[0].id == sent && result.unconfirmed[0].operation == .Send
+    assert result.unconfirmed[1].id == read && result.unconfirmed[1].operation == .GetTwin
+    assert result.unconfirmed[2].id == patch && result.unconfirmed[2].operation == .Report
+}
+
+priv fn mismatch() -> bool needs { std.sys.Env, azure_iot.Edge } {
+    let other = azure_iot.from_environment() catch { e => return e == .EnvironmentChanged }
+    azure_iot.close_quiet(move other)
+    false
+}
+
+priv fn offline() -> bool
+    needs { std.sys.Env, azure_iot.Edge } fails { azure_iot.Error } {
+    // The C SDK reads the process directly. An Env overlay must never redirect
+    // the application to an identity different from the one Blood checked.
+    let patch = std.sys.EnvPatch.new().set("IOTEDGE_MODULEID", "different") catch {
+        _ => fail .InvalidEnvironment { variable: "IOTEDGE_MODULEID" },
+    }
+    provide { std.sys.Env.Overlay(move patch) } {
+        if !mismatch() { return false }
+    }
+    count_limits()?
+    let message = azure_iot.Message { body: [0, 255, 0] }
+    let second = azure_iot.from_environment(azure_iot.Options { max_pending_bytes: 15 })?
+    defer azure_iot.close_quiet(move second)
+    assert busy()
+    assert (try second.send_to_output("", message)) == .Err(.InvalidOutput)
+    assert (try second.send_to_output("a/b", message)) == .Err(.InvalidOutput)
+    assert (try second.report("[]")) == .Err(.InvalidPatch)
+    assert (try second.get_twin()) == .Err(.TooLarge)
+    assert second.pending() == 0
+    let id = second.send(message)?
+    assert id.number() == 1 && second.pending_bytes() == 8
+    assert (try second.send(message)) == .Err(.Backpressure)
+    second.pending() == 1 && second.pending_bytes() == 8
+}
+
+priv fn wait_for_failure(mut c: azure_iot.ModuleClient, mode: str) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 4500 {
+        if c.poll()? is .Some(event) {
+            if event is .Connected { return false }
+            if event is .Disconnected { reason } {
+                return mode != "refused" || reason == .BadCredentials
+            }
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    // The C backend can keep retrying a failed sign without a status callback.
+    mode == "sign-failed"
+}
+
+priv fn stalled(mut c: azure_iot.ModuleClient, mode: str) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let body = azure_iot.Message { body: [7, 0, 255] }
+    let timer = std.time.Timer.start()
+    let started: u64 = 0
+    if mode == "stall" {
+        let _ = c.send(body)?
+    }
+    while timer.elapsed_ms() < 8000 {
+        if c.poll()? is .Some(event) {
+            match event {
+                .Input { message, .. } if mode == "lost" => {
+                    let _ = c.send_to_output("output1", message)?
+                    started = timer.elapsed_ms()
+                },
+                .Delivery { .. } | .Overflow => return false,
+                _ => {},
+            }
+        }
+        if c.pending() == 1 && timer.elapsed_ms() - started >= 750 {
+            return (try c.send(body)) == .Err(.Backpressure)
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn overload(mut c: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 6000 {
+        if c.poll()? is .Some(event) {
+            if event is .Input { .. } { return false }
+            if event is .Overflow {
+                let .Err(error) = try c.poll() else { return false }
+                return error == .ReopenRequired &&
+                    (try c.send(azure_iot.Message { body: [] })) == .Err(.ReopenRequired)
+            }
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn no_retry(mut c: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 8000 {
+        if c.poll()? is .Some(event) {
+            if event is .Connected { return false }
+            if event is .Disconnected { reason } {
+                if reason == .RetryExpired { return true }
+            }
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn send_timeout(mut c: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let sent = c.send(azure_iot.Message { body: [0, 42, 255] })?
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 140000 {
+        if c.poll()? is .Some(event) {
+            match event {
+                .Connected => {},
+                .Delivery { id, outcome } => {
+                    return id == sent && outcome == .TimedOut && c.pending() == 0
+                },
+                _ => return false,
+            }
+        }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn messages(mut c: azure_iot.ModuleClient, restart: bool) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    let sessions: u64 = 0
+    let disconnected = false
+    let first: Option<azure_iot.OperationId> = .None
+    let second: Option<azure_iot.OperationId> = .None
+    let receipts: Vec<u64> = []
+    while timer.elapsed_ms() < 85000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected => { sessions += 1 },
+            .Disconnected { .. } => { disconnected = true },
+            .Input { name, source_device, source_module, message } => {
+                assert source_device == "device" && source_module == "source"
+                if name == "input1" {
+                    assert first.is_none() && message.correlation_id == "a/42 &+"
+                    first = .Some(c.send_to_output("output1", message)?)
+                } else {
+                    assert name == "other" && message.body.is_empty() && second.is_none()
+                    // Empty incoming values were omitted by the C MQTT parser.
+                    assert message.properties.is_empty()
+                    let reply = azure_iot.Message {
+                        body: [], properties: [azure_iot.Property { key: "empty", value: "" }],
+                    }
+                    second = .Some(c.send(reply)?)
+                }
+            },
+            .Delivery { id, outcome } => {
+                assert outcome == .Acknowledged
+                assert first == .Some(id) || second == .Some(id)
+                assert !receipts.contains(id.number())
+                receipts.push(id.number())
+                if receipts.len() == 2 {
+                    assert c.pending() == 0 && c.pending_bytes() == 0
+                    if restart { return sessions >= 2 && disconnected }
+                    return receipts[0] == 2 && receipts[1] == 1
+                }
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn twins(mut c: azure_iot.ModuleClient) -> bool
+    needs { azure_iot.Edge, std.sys.Clock } fails { azure_iot.Error } {
+    let timer = std.time.Timer.start()
+    let step: u64 = 0
+    let request: Option<azure_iot.OperationId> = .None
+    while timer.elapsed_ms() < 12000 {
+        let .Some(event) = c.poll()? else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        match move event {
+            .Connected => continue,
+            .Twin { id, update } => {
+                assert id == request
+                assert update.json.contains("desired") || update.kind == .Patch
+                match step {
+                    0 => {
+                        assert update.kind == .Full && update.sequence == .Snapshot
+                        assert update.version == 1 && update.previous_version.is_none()
+                    },
+                    1 => {
+                        assert update.kind == .Patch && update.sequence == .Next
+                        assert update.version == 2 && update.previous_version == .Some(1)
+                        request = .Some(c.report(r#"{"ready":true}"#)?)
+                    },
+                    3 => { assert update.sequence == .Stale && update.version == 2 },
+                    4 => {
+                        assert update.sequence == .Gap && update.previous_version == .Some(2)
+                        assert update.version == 4
+                        request = .Some(c.get_twin()?)
+                    },
+                    5 => {
+                        assert update.sequence == .Snapshot && update.version == 4
+                        assert update.kind == .Full && id.is_some()
+                        request = .Some(c.report(r#"{"ready":false}"#)?)
+                    },
+                    _ => return false,
+                }
+            },
+            .Reported { id, status } => {
+                assert request == .Some(id)
+                if step == 2 {
+                    assert status == 204
+                    request = .None
+                } else {
+                    assert step == 6 && status == 400
+                    request = .Some(c.get_twin()?)
+                }
+            },
+            .TwinFailed { id } => return step == 7 && id == request && c.pending() == 0,
+            _ => return false,
+        }
+        step += 1
+    }
+    false
+}
+
+priv fn run(mode: str) -> bool
+    needs { azure_iot.Edge, std.sys.Env, std.sys.Clock } fails { azure_iot.Error } {
+    if mode == "offline" { return offline()? }
+    let opts = azure_iot.Options {
+        receive_inputs: mode != "twins" && mode != "timeout",
+        watch_twin: mode == "twins",
+        max_pending: if mode == "stall" || mode == "lost" { 1 } else { 4 },
+        max_incoming_bytes: if mode == "overflow" { 128 } else { 1048576 },
+        retry: if mode == "no-retry" { .None } else { .ExponentialWithJitter },
+        connect_seconds: if mode == "no-retry" { 1 } else { 30 },
+    }
+    let client = azure_iot.from_environment(opts)?
+    errdefer azure_iot.close_quiet(move client)
+    let ok = match mode {
+        "lost" | "stall" => stalled(mut client, mode)?,
+        "overflow" => overload(mut client)?,
+        "timeout" => send_timeout(mut client)?,
+        "no-retry" => no_retry(mut client)?,
+        "twins" => twins(mut client)?,
+        "multi" | "restart" => messages(mut client, mode == "restart")?,
+        "refused" | "tls" | "sign-failed" => wait_for_failure(mut client, mode)?,
+        _ => false,
+    }
+    let report = azure_iot.close(move client)
+    if !ok || report.error.is_some() { return false }
+    if mode == "timeout" {
+        // The LL step which completed the send also reported a disconnect.
+        if report.unread.len() != 1 || !report.unconfirmed.is_empty() { return false }
+        let .Disconnected { reason } = report.unread[0] else { return false }
+        return reason == .CommunicationError
+    }
+    if !report.unread.is_empty() { return false }
+    if mode == "lost" || mode == "stall" {
+        return report.unconfirmed.len() == 1 && report.unconfirmed[0].id.number() == 1 &&
+            report.unconfirmed[0].operation == .Send
+    }
+    report.unconfirmed.is_empty()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, azure_iot.Edge } {
+        let args = std.os.args()
+        if args.len() != 1 { return 64 }
+        let ok = run(args[0]) catch {
+            error => {
+                std.sys.Stdio.eprintln("$error")
+                return 1
+            },
+        }
+        if ok { 0 } else { 2 }
+    }
+}

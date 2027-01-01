@@ -1,12 +1,40 @@
 # Azure IoT SDK for Blood
 
-An independent, community-developed project for building Azure IoT Edge modules
-in Blood. The project is unaffiliated with Microsoft.
+Build an Azure IoT Edge module in Blood. This independent community project
+is unaffiliated with Microsoft. The first development version targets Blood
+0.0.30 on Linux AMD64 and uses the Azure IoT C SDK behind a Blood API.
 
-The repository is in its initial setup phase. There is no SDK release yet.
+A single application loop can receive binary messages, send on a named or
+default output, follow connection and delivery events, read a module twin
+and report properties. The client uses the Edge workload socket and MQTT
+over TLS/TCP. Applications need no C source.
 
-[Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+## Try the local module
+
+From a trusted checkout with the [build prerequisites](CONTRIBUTING.md#trusted-setup),
+run the following commands in order.
+
+```sh
+make setup-blood setup-native doctor
+make sdk-build
+python3 -E -s -B tools/verify_edge.py --case environment --case forward
+```
+
+The [Blood example](examples/filter/main.blood) forwards a binary message
+from `input1` to `output1`. The disposable local peer checks the bytes and
+metadata and acknowledges the output. The harness supplies synthetic
+settings, needs a free `127.0.0.1:8883` and uses no Azure resources.
+`make sdk-check` also tests a fresh Git consumer, backpressure, twins,
+reconnect and unconfirmed shutdown.
+
+**Evidence boundary.** This is an unreleased SDK with local simulation
+evidence. Input is acknowledged when copied into memory. A peer PUBACK
+does not prove routed delivery or cloud ingestion. Live Edge interoperability,
+direct methods and other transports remain unverified.
+
+[Use the package](docs/client.md) · [Compatibility](docs/compatibility.md) · [Design](docs/architecture.md) · [All docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE). Native
+dependencies retain their upstream licenses.

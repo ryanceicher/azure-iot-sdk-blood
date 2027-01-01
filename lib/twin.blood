@@ -1,0 +1,72 @@
+namespace azure_iot
+
+priv const MAX_TWIN: u64 = 131072
+
+@derive(Copy, Eq, Show)
+pub enum TwinKind { Full, Patch }
+
+/// A full desired snapshot establishes a baseline. After a gap, request a
+/// fresh snapshot before applying further patches. A stale update never
+/// rolls the baseline back.
+@derive(Copy, Eq, Show)
+pub enum Sequence { Snapshot, Next, Gap, Stale }
+
+pub struct TwinUpdate {
+    pub kind: TwinKind,
+    pub json: str,
+    pub version: u64,
+    pub previous_version: Option<u64>,
+    pub sequence: Sequence,
+}
+
+@derive(Copy)
+priv struct Versions {
+    latest: Option<u64> = .None,
+    synced: bool = false,
+}
+
+priv fn observe(mut versions: Versions, kind: TwinKind, version: u64) -> Sequence {
+    if versions.latest is .Some(last) {
+        if version < last || (version == last && kind == .Patch) { return .Stale }
+        if kind == .Patch && versions.synced && version - last == 1 {
+            versions.latest = .Some(version)
+            return .Next
+        }
+    }
+    versions.latest = .Some(version)
+    versions.synced = kind == .Full
+    if versions.synced { .Snapshot } else { .Gap }
+}
+
+priv fn twin_version(data: str, kind: TwinKind) -> Option<u64> {
+    let .Ok(doc) = try std.json.Doc.parse(data) else { return .None }
+    let root = doc.root()
+    if kind == .Full {
+        let .Some(desired) = root.get("desired") else { return .None }
+        let .Some(version) = desired.get("$$version") else { return .None }
+        return version.as_u64()
+    }
+    let .Some(version) = root.get("$$version") else { return .None }
+    version.as_u64()
+}
+
+priv fn twin_event(mut versions: Versions, kind: TwinKind, id: Option<OperationId>,
+                   body: [u8]) -> Event {
+    let .Ok(json) = try std.text.from_utf8_slice(body) else {
+        versions.synced = false
+        return .TwinFailed { id }
+    }
+    let .Some(version) = twin_version(json, kind) else {
+        versions.synced = false
+        return .TwinFailed { id }
+    }
+    let previous_version = versions.latest
+    let sequence = observe(mut versions, kind, version)
+    .Twin { id, update: TwinUpdate { kind, json, version, previous_version, sequence } }
+}
+
+priv fn validate_patch(patch: str) fails { Error } {
+    if patch.len() > MAX_TWIN { fail .TooLarge }
+    let .Ok(doc) = try std.json.Doc.parse(patch) else { fail .InvalidPatch }
+    if !doc.root().is_object() { fail .InvalidPatch }
+}
