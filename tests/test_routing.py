@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import signal
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlencode
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
+    import check_acceptance
     import check_routing
     from check_routing import RoutingLab
     from routing_probe import CASES, INPUT, account, observed, payload, properties
@@ -180,3 +182,33 @@ class RoutingTests(unittest.TestCase):
                         lab.probes()
                     self.assertEqual(lab.containers["filter"], "filter-id")
                     commands.assert_not_called()
+
+    def test_preflight_cancellation_survives_a_real_captured_subprocess_wait(self):
+        # The selector used by subprocess.run can retry InterruptedError internally.
+        child = """import os, sys, time
+time.sleep(0.08)
+os.kill(int(sys.argv[1]), int(sys.argv[2]))
+time.sleep(0.05)
+"""
+        for sig in (signal.SIGINT, signal.SIGTERM):
+
+            def preflight(report, *_, sig=sig):
+                if report["phase"] == "missing_route":
+                    check_acceptance.run(
+                        sys.executable, "-I", "-c", child, str(os.getpid()), str(int(sig))
+                    )
+                report.update(head="a", images={}, edgeHub={}, edgeAgent={})
+
+            with (
+                self.subTest(sig=sig),
+                patch.object(check_routing, "execute", side_effect=preflight) as execute,
+                patch.object(sys, "stdout", io.StringIO()) as output,
+            ):
+                status = check_routing.main()
+                self.assertEqual(
+                    status,
+                    130,
+                    "propagate cancellation outside the selector's InterruptedError retry path",
+                )
+                self.assertEqual(execute.call_count, 2)
+                self.assertEqual(json.loads(output.getvalue())["status"], "interrupted")

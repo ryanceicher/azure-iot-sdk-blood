@@ -46,8 +46,12 @@ class RoutingLab(Laboratory):
         self.report["result"] = account(self.report["phase"], json.loads(raw))
 
 
+class StopSuite(Exception):
+    """Subprocess selectors can consume InterruptedError while retrying a wait."""
+
+
 def between_labs(*_):
-    raise InterruptedError
+    raise StopSuite
 
 
 def main():
@@ -66,7 +70,7 @@ def main():
                     require(run[field] == report["runs"][0][field], "candidate changed")
         report["status"] = "passed"
         return 0
-    except InterruptedError:
+    except (StopSuite, InterruptedError):
         report["status"] = "interrupted"
         return 130
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
