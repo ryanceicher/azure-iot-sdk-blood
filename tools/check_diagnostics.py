@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
@@ -102,6 +103,8 @@ def probe(directory):
         try:
             verifier.verify_cases(binaries, ["negative"], directory=directory)
         except RuntimeError as error:
+            # An unsuppressed exception chain also reaches the CI console.
+            require(clean("".join(traceback.format_exception(error)).encode()), "unsafe traceback")
             print(error, file=sys.stderr)
             return
     raise ValueError("expected a failure")
