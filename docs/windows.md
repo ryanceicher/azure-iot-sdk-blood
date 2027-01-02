@@ -101,7 +101,10 @@ this example. Blood 0.0.30 rejects percent escapes in local Git URLs.
 $sdk = (Get-Location).Path
 $rev = git rev-parse HEAD
 $env:LIB = "$sdk\dist\native-windows\lib;$env:LIB"
-if (!$env:BLOOD_CC) { $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe" }
+if (!$env:BLOOD_CC) {
+    $default = "$env:ProgramFiles\LLVM\bin\clang.exe"
+    $env:BLOOD_CC = if (Test-Path $default) { $default } else { (Get-Command clang.exe).Source }
+}
 $env:PATH = "$(Split-Path -Parent $env:BLOOD_CC);$env:PATH"
 $env:BLOOD_TOOLCHAIN = 'local'
 $blood = "$HOME\.blood\toolchains\v0.0.30\bin\blood.exe"

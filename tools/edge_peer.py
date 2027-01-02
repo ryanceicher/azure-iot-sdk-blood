@@ -168,12 +168,21 @@ class Lab:
                 child.kill()
             child.communicate(timeout=5)
 
+    def _timeout(self, seconds):
+        if self.deadline is None:
+            return seconds
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("scenario exceeded its wall-clock deadline")
+        return min(seconds, remaining)
+
     @contextlib.contextmanager
     def accept(self, timeout=8):
-        self.listener.settimeout(timeout)
+        # Killing a stalled child cannot wake a listener waiting for it to connect.
+        self.listener.settimeout(self._timeout(timeout))
         conn, _ = self.listener.accept()
         with conn:
-            conn.settimeout(6)
+            conn.settimeout(self._timeout(6))
             with self.tls.wrap_socket(conn, server_side=True) as sock:
                 peer = Peer(sock)
                 peer.connect(self.workload.signatures, self.workload.digest)

@@ -5,10 +5,27 @@ import ssl
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "tools"), *sys.path]):
+    import edge_peer
     import verify_edge
+
+
+class PeerDeadlineTests(unittest.TestCase):
+    def test_listener_and_tls_handshake_share_the_remaining_case_budget(self):
+        listener, conn, tls = Mock(), MagicMock(), Mock()
+        listener.accept.return_value = conn, None
+        tls.wrap_socket.side_effect = TimeoutError()
+        with (
+            patch.object(edge_peer, "certificate", return_value=(tls, "")),
+            patch.object(edge_peer.time, "monotonic", side_effect=[10.25, 10.75]),
+        ):
+            lab = edge_peer.Lab(None, listener, Mock(server_address="socket"), deadline=11)
+            with self.assertRaises(TimeoutError), lab.accept(timeout=8):
+                self.fail("unexpected TLS connection")
+        listener.settimeout.assert_called_once_with(0.75)
+        conn.settimeout.assert_called_once_with(0.25)
 
 
 class TLSRejectionTests(unittest.TestCase):
