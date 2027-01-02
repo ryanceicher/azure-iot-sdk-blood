@@ -6,8 +6,10 @@ or Azure credentials. Build the deployment artifact on [Linux AMD64](quickstart.
 
 ## Prepare a trusted checkout
 
-Use 64-bit PowerShell on Windows x64. Use a short local checkout path such
-as `C:\dev\iot` and keep `127.0.0.1:8883` free for the tests. Install these
+Use 64-bit PowerShell 7 on Windows x64 where trusted local scripts are
+allowed, or use the [Visual Studio prompt](#use-the-visual-studio-prompt).
+Choose a short local checkout path such as `C:\dev\iot` and keep
+`127.0.0.1:8883` free for the tests. Install these
 [Blood for Windows](https://github.com/anomalyco/blood/blob/v0.0.30/docs/windows-bootstrap.md)
 and SDK prerequisites.
 
@@ -47,6 +49,23 @@ mark unused values in the [C SDK](../tools/windows/azure-sdk.patch) and
 MSVC still treats warnings as errors. Native dependencies, their licenses
 and the combined `azure_iot_edge_v3.lib` stay under `dist\native-windows`.
 
+### Use the Visual Studio prompt
+
+If local PowerShell scripts are restricted, the x64 Native Tools Command
+Prompt for Visual Studio can run the same Python tools. Put LLVM, vcpkg and
+the other prerequisites on PATH. From the SDK root, run the first four
+commands once. Repeat the remaining commands after editing.
+
+```bat
+python -I -X utf8 -B -W error tools\blood_toolchain.py setup
+python -I -X utf8 -B -W error tools\blood_toolchain.py sync
+python -I -X utf8 -B -W error tools\blood_toolchain.py doctor
+python -I -X utf8 -B -W error tools\native.py setup
+python -I -X utf8 -B -W error tools\native.py adapter
+python -E -s -X utf8 -B -W error tools\check_sdk.py --build-only
+python -E -s -X utf8 -B -W error tools\verify_edge.py --case environment --case lost-ack --case forward
+```
+
 ## Edit and test
 
 Run one command at a time. Only setup needs network access.
@@ -72,21 +91,23 @@ proves neither routing nor cloud ingestion.
 
 ### Use a separate Blood project
 
-For a clean committed SDK checkout, first run `.\tools\windows.ps1 build`.
-In the same PowerShell session, select its matching library and compiler.
-Make sure the same LLVM tools are on PATH. The example creates a new
-working directory outside the SDK.
+From a clean committed SDK checkout, run `.\tools\windows.ps1 build`.
+In the same PowerShell session, create a separate project and a bare copy
+of the SDK. Copying lets the original checkout path contain spaces. Use a
+private `$env:TEMP` directory with a simple ASCII path without spaces for
+this example. Blood 0.0.30 rejects percent escapes in local Git URLs.
 
 ```powershell
 $sdk = (Get-Location).Path
 $rev = git rev-parse HEAD
-$repo = python -c "import pathlib; print(pathlib.Path.cwd().as_uri())"
 $env:LIB = "$sdk\dist\native-windows\lib;$env:LIB"
 if (!$env:BLOOD_CC) { $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe" }
 $env:PATH = "$(Split-Path -Parent $env:BLOOD_CC);$env:PATH"
 $env:BLOOD_TOOLCHAIN = 'local'
 $blood = "$HOME\.blood\toolchains\v0.0.30\bin\blood.exe"
 $work = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))
+git clone --quiet --bare $sdk "$work\source.git"
+$repo = ([uri]"$work\source.git").AbsoluteUri
 Set-Location $work
 & $blood new filter
 Set-Location filter
@@ -101,9 +122,9 @@ python -E -s -B tools/verify_edge.py --filter "$work\filter.exe" --case forward
 ```
 
 The [grants](client.md#use-as-a-git-dependency) permit reading the environment
-and executing native code. Inspect both sources first. The local Git URL is
-specific to this machine. Use a reachable repository and the same full commit
-for a shared lockfile. Rebuild the library when changing revisions.
+and executing native code. Inspect both sources first. Keep the bare copy
+while using that local Git URL. For a shared lockfile, use a reachable
+repository at the same full commit. Rebuild the library when changing revisions.
 
 ## Local limits and troubleshooting
 
@@ -118,5 +139,8 @@ for a shared lockfile. Rebuild the library when changing revisions.
 - If setup rejects a stale native build, inspect and move aside
   `dist\native-windows` and rerun setup. If Blood verification fails, inspect
   the existing installation or local skill before moving it aside.
+- The automated Git consumer uses a [short path](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew)
+  when needed. If the volume has no usable short name, set `TMP` and `TEMP`
+  for this session to a private local directory with a simple path.
 - If port 8883 is occupied, leave that listener alone. Use an isolated
   Windows machine or wait until the port is free, then rerun verification.

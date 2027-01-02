@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import blood_toolchain as tool
 import compatibility
@@ -112,6 +113,24 @@ def ownership_checks(exe, project, env):
     path.unlink()
 
 
+def local_git_url(repo):
+    # Blood 0.0.30 refuses percent escapes in file URLs. A Windows user
+    # profile (and thus TEMP) can contain spaces even in a short checkout.
+    url = repo.as_uri()
+    if tool.WINDOWS and "%" in url:
+        import ctypes
+
+        short = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(repo), short, len(short))
+        if 0 < size < len(short) and repo.samefile(short.value):
+            url = Path(short.value).as_uri()
+        require(
+            "%" not in url,
+            "use a private TMP and TEMP directory with a simple ASCII path without spaces",
+        )
+    return url
+
+
 def downstream(exe, work, env):
     repo, revision = fixture(work, env)
     tool.run([exe, "new", "filter"], cwd=work, env=env)
@@ -121,7 +140,7 @@ def downstream(exe, work, env):
         exe,
         "pkg",
         "add",
-        repo.as_uri(),
+        local_git_url(repo),
         "--rev",
         revision,
         "--path",
@@ -140,7 +159,7 @@ def downstream(exe, work, env):
         )
         require(
             result.returncode == 3 and "requires " + missing in result.stdout + result.stderr,
-            f"consumer unexpectedly accepted a dependency without {missing}",
+            f"expected the consumer to reject a dependency for missing {missing}",
         )
         require(manifest.read_bytes() == original, "refused dependency changed package.blood")
     tool.run([*add, "--caps", "Env", "--allow-ffi"], cwd=project, env=env)
