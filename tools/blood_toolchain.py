@@ -51,7 +51,21 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").digest()
 
 
+def extended_path(path):
+    # The Windows distribution has 201-character relative filenames.
+    # Use extended paths for Python I/O even with long paths disabled.
+    if not WINDOWS:
+        return path
+    name = str(path.absolute())
+    if name.startswith("\\\\?\\"):
+        return path
+    if name.startswith("\\\\"):
+        name = "UNC\\" + name[2:]
+    return Path("\\\\?\\" + name)
+
+
 def manifest(root):
+    root = extended_path(root)
     entries = {}
     # Compare case-sensitive components even on Windows.
     for path in sorted(root.rglob("*"), key=lambda p: p.parts):
@@ -91,6 +105,7 @@ def unpack(archive, target, version):
 
 
 def install(target, version):
+    target = extended_path(target)
     if target.exists() or target.is_symlink():
         verify_release(target, version)
         return
@@ -232,8 +247,7 @@ def build_directory():
     # Blood's cache filenames can exceed MAX_PATH. Give Python an extended
     # path for cleanup, while Git and Clang get an ordinary local path.
     base = Path(tempfile.gettempdir()).resolve()
-    parent = "\\\\?\\" + str(base) if WINDOWS else base
-    with tempfile.TemporaryDirectory(dir=parent) as temp:
+    with tempfile.TemporaryDirectory(dir=extended_path(base)) as temp:
         yield base / Path(temp).name
 
 
