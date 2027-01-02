@@ -210,8 +210,9 @@ def setup():
         # binds the fix so a previous transport cannot be silently relinked.
         run(*git, "apply", "--index", PATCH, cwd=source)
         if WINDOWS:
-            # Logging compiles away. Mark its now-unused inputs at their
-            # definitions so MSVC keeps /W4 /WX and logging stays disabled.
+            # With logging off, SDK macros discard inputs and expand
+            # logger initialization to 0. Keep MSVC /W4 /WX on both the
+            # 14.44 and 14.52 toolsets without enabling native logging.
             for directory, patch in WINDOWS_PATCHES.items():
                 run(*git, "apply", "--index", patch, cwd=source / directory)
         # Use the pinned OpenSSL 3 implementation on Windows. Linux keeps the

@@ -13,3 +13,10 @@
                  const char* gai_error = gai_strerrorA(getAddrResult);
 +                (void)gai_error;
  #else
+--- a/adapters/platform_win32.c
++++ b/adapters/platform_win32.c
+@@ -55,2 +55,3 @@
+-    if (PLATFORM_LOGGER_INIT() != 0)
++    int logger_result = PLATFORM_LOGGER_INIT();
++    if (logger_result != 0)
+     {

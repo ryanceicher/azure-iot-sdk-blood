@@ -44,9 +44,9 @@ Setup downloads and verifies the pinned Blood 0.0.30 Windows release under
 into the ignored local skill directory. It builds the pinned Azure C SDK with
 OpenSSL and the built-in HTTP adapter. The [vcpkg manifest](../tools/windows/vcpkg.json)
 selects curl with OpenSSL for `x64-windows-static-md`. The Windows patches
-mark unused values in the [C SDK](../tools/windows/azure-sdk.patch) and
-[shared utility](../tools/windows/c-utility.patch) when logging is disabled.
-MSVC still treats warnings as errors. Native dependencies, their licenses
+mark unused logging inputs and store the logger initialization result in
+the [C SDK](../tools/windows/azure-sdk.patch) and [shared utility](../tools/windows/c-utility.patch).
+Logging stays disabled and MSVC treats warnings as errors. Native dependencies, their licenses
 and the combined `azure_iot_edge_v3.lib` stay under `dist\native-windows`.
 
 ### Use the Visual Studio prompt

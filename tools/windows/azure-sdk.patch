@@ -18,3 +18,10 @@
 +            (void)timed_out_packet_id;
 
              // Unlink the entry before invoking any callback: that is what stops a re-entrant
+--- a/iothub_client/src/iothub.c
++++ b/iothub_client/src/iothub.c
+@@ -34,2 +34,3 @@
+-    if (IOTHUB_LOGGER_INIT() != 0)
++    int logger_result = IOTHUB_LOGGER_INIT();
++    if (logger_result != 0)
+     {
