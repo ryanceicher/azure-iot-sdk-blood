@@ -1,0 +1,15 @@
+--- a/adapters/srw_lock.c
++++ b/adapters/srw_lock.c
+@@ -54,3 +54,5 @@
+ static void LogStatistics(SRW_LOCK_HANDLE handle, const char* reason)
+ {
++    (void)handle;
++    (void)reason;
+     LARGE_INTEGER now;
+--- a/src/dns_resolver_sync.c
++++ b/src/dns_resolver_sync.c
+@@ -168,3 +168,4 @@
+ #ifdef _WIN32
+                 const char* gai_error = gai_strerrorA(getAddrResult);
++                (void)gai_error;
+ #else

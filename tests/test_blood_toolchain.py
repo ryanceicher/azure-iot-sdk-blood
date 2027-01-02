@@ -78,6 +78,32 @@ class ToolchainTests(unittest.TestCase):
             tool.skill(self.root, dest, sync=True)
         self.assertEqual((dest / ".version").read_text(), "old\n")
 
+    def test_windows_build_keeps_sdk_paths_and_isolates_credentials_and_caches(self):
+        paths = {"SystemRoot": "system", "INCLUDE": "headers", "LIB": "libraries", "LIBPATH": "sdk"}
+        with (
+            patch.object(tool, "WINDOWS", True),
+            patch.dict(
+                os.environ,
+                PATH="bin",
+                USERPROFILE="real-home",
+                BLOOD_TOOLCHAIN="0.0.29",
+                IotHubConnectionString="unused",
+                HTTPS_PROXY="unused",
+                clear=True,
+                **paths,
+            ),
+        ):
+            env = tool.build_env(self.root, self.root / "llvm/clang.exe")
+            self.assertEqual({key: env[key] for key in paths}, paths)
+            for key in ("HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP"):
+                self.assertEqual(env[key], str(self.root))
+            self.assertEqual(env["BLOOD_TOOLCHAIN"], "local")
+            self.assertNotIn("IotHubConnectionString", env)
+            self.assertNotIn("HTTPS_PROXY", env)
+            del os.environ["LIB"]
+            with self.assertRaisesRegex(ValueError, "developer shell"):
+                tool.build_env(self.root, self.root / "llvm/clang.exe")
+
     def test_skill_sync_refuses_redirected_directory(self):
         (self.root / "external").mkdir()
         (self.root / ".agents").symlink_to(self.root / "external", target_is_directory=True)
@@ -117,6 +143,10 @@ class ToolchainTests(unittest.TestCase):
             "target": "x86_64-unknown-linux-gnu",
         }
         tool.verify_results(check, lint, tests)
+        with patch.object(tool, "TARGET", "x86_64-pc-windows-msvc"):
+            with self.assertRaises(ValueError):
+                tool.verify_results(check, lint, tests)
+            tool.verify_results(check, lint, {**tests, "target": tool.TARGET})
         for obj, field, bad in (
             (tests, "picked", 0),
             (tests, "executed", False),

@@ -11,5 +11,9 @@ Package {
             libs: ["azure_iot_edge_v3", "curl", "ssl", "crypto", "uuid", "m", "rt"]
             ld_flags: ["-pthread"]
         }
+        windows: Link {
+            libs: ["azure_iot_edge_v3", "ws2_32", "advapi32", "crypt32", "bcrypt",
+                   "rpcrt4", "iphlpapi", "user32", "dbghelp"]
+        }
     }
 }

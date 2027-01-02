@@ -1,7 +1,6 @@
-"""Install and exercise the pinned Blood compiler on Linux AMD64."""
+"""Install and exercise the pinned Blood compiler on Linux or Windows AMD64."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -13,18 +12,29 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SKILL = ROOT / ".agents/skills/blood"
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 # Even a compiler selected by absolute path can delegate to another installation.
 # Start with an explicit environment for every invocation of the verified release.
 COMPILER_ENV = {"BLOOD_TOOLCHAIN": "local", "BLOOD_TOOLCHAIN_AUTO": "0"}
 # The release digest covers the download. The tree digest verifies an existing
 # installation, including the compiler, standard store, guides and packaged skill.
-ARCHIVE = "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
-TREE = "7f835b89629f88281957b89227929aae0a21bc3889bbe2d71ac50354f9e7a999"
+if WINDOWS:
+    ARCHIVE = "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
+    TREE = "4e6243a058a30ec4e19f0c62dbf247b639ed2a9b63e4f2be3e8ed210ee9401b1"
+    RELEASE = "windows-x86_64.zip"
+    SKILL = "share/blood/skill"
+else:
+    ARCHIVE = "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+    TREE = "7f835b89629f88281957b89227929aae0a21bc3889bbe2d71ac50354f9e7a999"
+    RELEASE = "linux-x86_64.tar.gz"
+    SKILL = "share/skill"
 
 
 def pin():
@@ -43,7 +53,8 @@ def digest(path):
 
 def manifest(root):
     entries = {}
-    for path in sorted(root.rglob("*")):
+    # Compare case-sensitive components even on Windows.
+    for path in sorted(root.rglob("*"), key=lambda p: p.parts):
         if path.is_symlink():
             raise ValueError(f"unexpected symlink in {root}")
         name = path.relative_to(root).as_posix()
@@ -54,7 +65,8 @@ def manifest(root):
 
 def verify_release(root, version):
     if not root.is_dir():
-        raise ValueError("run make setup-blood to install the workspace pin")
+        setup = r".\tools\windows.ps1 setup" if WINDOWS else "make setup-blood"
+        raise ValueError(f"run {setup} to install the workspace pin")
     tree = hashlib.sha256()
     for name, checksum in manifest(root).items():
         tree.update(name.encode() + b"\0" + checksum)
@@ -62,15 +74,19 @@ def verify_release(root, version):
         raise ValueError(
             f"unexpected Blood distribution contents at {root}. Verify the release before use"
         )
-    if (root / "share/skill/.version").read_text().strip() != version:
+    if (root / SKILL / ".version").read_text().strip() != version:
         raise ValueError("the packaged Blood skill does not match the workspace pin")
 
 
 def unpack(archive, target, version):
     if digest(archive).hex() != ARCHIVE:
         raise ValueError("Blood archive checksum mismatch. Discard the download")
-    with tarfile.open(archive) as release:
-        release.extractall(target, filter="data")
+    if WINDOWS:
+        with zipfile.ZipFile(archive) as release:
+            release.extractall(target)
+    else:
+        with tarfile.open(archive) as release:
+            release.extractall(target, filter="data")
     verify_release(target, version)
 
 
@@ -79,9 +95,11 @@ def install(target, version):
         verify_release(target, version)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    url = f"https://github.com/anomalyco/blood/releases/download/v{version}/blood-{version}-linux-x86_64.tar.gz"
+    url = (
+        f"https://github.com/anomalyco/blood/releases/download/v{version}/blood-{version}-{RELEASE}"
+    )
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
-        archive = Path(temp) / "release.tar.gz"
+        archive = Path(temp) / RELEASE
         stage = Path(temp) / "toolchain"
         with urllib.request.urlopen(url, timeout=120) as source, archive.open("xb") as output:
             shutil.copyfileobj(source, output)
@@ -92,7 +110,7 @@ def install(target, version):
 
 
 def skill(root, destination, *, sync=False):
-    source = root / "share/skill"
+    source = root / SKILL
     if sync and not destination.exists():
         if any(
             path.is_symlink()
@@ -109,9 +127,8 @@ def skill(root, destination, *, sync=False):
         expected = manifest(source)
         expected["LICENSE"] = digest(root / "LICENSE")
         if destination.is_symlink() or manifest(destination) != expected:
-            raise ValueError(
-                "stale local Blood skill. Move it aside, then run make sync-blood-skill"
-            )
+            sync = r".\tools\windows.ps1 setup" if WINDOWS else "make sync-blood-skill"
+            raise ValueError(f"stale local Blood skill. Move it aside, then run {sync}")
         return destination
     return source
 
@@ -127,13 +144,16 @@ def run(command, *, cwd, env=None):
 
 def llvm():
     requested = os.environ.get("BLOOD_CC")
-    candidates = [requested] if requested else ["clang-18", "clang-23", "clang"]
+    candidates = ["clang.exe"] if WINDOWS else ["clang-18", "clang-23", "clang"]
+    linker_name = "lld-link.exe" if WINDOWS else "ld.lld"
+    if requested:
+        candidates = [requested]
     for name in candidates:
         found = shutil.which(name)
         if not found:
             continue
         cc = Path(found).resolve()
-        linker = cc.with_name("ld.lld")
+        linker = cc.with_name(linker_name)
         if not linker.is_file():
             continue
         clang = run([cc, "--version"], cwd=ROOT)
@@ -151,7 +171,7 @@ def llvm():
                 )
                 return cc
     raise ValueError(
-        "set BLOOD_CC to a supported Clang with matching ld.lld, such as Clang 18 or 23.1.8"
+        f"set BLOOD_CC to a supported Clang with matching {linker_name}, such as Clang 18 or 23.1.8"
     )
 
 
@@ -166,7 +186,7 @@ def verify_results(check, lint, tests, *, expected_tests=1):
         raise ValueError("resolve all Blood lint findings, including advice")
     if (
         tests.get("ok") is not True
-        or tests.get("target") != "x86_64-unknown-linux-gnu"
+        or tests.get("target") != TARGET
         or type(expected_tests) is not int
         or expected_tests < 1
         or not counts(tests, expected_tests, "picked", "executed", "passed")
@@ -176,7 +196,7 @@ def verify_results(check, lint, tests, *, expected_tests=1):
 
 
 def build_env(home, cc):
-    return {
+    env = {
         **COMPILER_ENV,
         "HOME": str(home),
         "PATH": str(cc.parent) + os.pathsep + os.environ["PATH"],
@@ -184,14 +204,44 @@ def build_env(home, cc):
         "BLOOD_THREADS": "1",
         "BLOOD_NO_VERDICT_CACHE": "1",
     }
+    if WINDOWS:
+        # Preserve the SDK search paths from an x64 Developer shell. Keep
+        # package resolution, Git configuration and build caches disposable.
+        if not os.environ.get("LIB") or not os.environ.get("INCLUDE"):
+            raise ValueError("use an x64 Visual Studio developer shell with the Windows SDK")
+        env.update(
+            {
+                k: os.environ[k]
+                for k in ("SystemRoot", "INCLUDE", "LIB", "LIBPATH")
+                if k in os.environ
+            }
+        )
+        env.update(
+            dict.fromkeys(("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"), str(home))
+        )
+        env["BLOOD_CACHE_DIR"] = str(Path(home) / "cache")
+    return env
+
+
+def executable(path):
+    return path.with_suffix(".exe") if WINDOWS else path
+
+
+@contextmanager
+def build_directory():
+    # Blood's cache filenames can exceed MAX_PATH. Give Python an extended
+    # path for cleanup, while Git and Clang get an ordinary local path.
+    base = Path(tempfile.gettempdir()).resolve()
+    parent = "\\\\?\\" + str(base) if WINDOWS else base
+    with tempfile.TemporaryDirectory(dir=parent) as temp:
+        yield base / Path(temp).name
 
 
 def smoke(exe, cc):
-    with tempfile.TemporaryDirectory(prefix="blood-smoke-") as temp:
-        work = Path(temp)
+    with build_directory() as work:
         project = work / "demo"
-        binary = work / "app"
-        env = build_env(temp, cc)
+        binary = executable(work / "app")
+        env = build_env(work, cc)
         run([exe, "new", "demo"], cwd=work, env=env)
 
         def blood(*args):
@@ -222,21 +272,35 @@ def smoke(exe, cc):
 
 @contextmanager
 def locked_toolchain():
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-        raise ValueError("this toolchain check requires Linux AMD64")
+    if (platform.system(), platform.machine()) not in {
+        ("Linux", "x86_64"),
+        ("Windows", "AMD64"),
+    } or sys.maxsize <= 2**32:
+        raise ValueError("this toolchain check requires Linux or Windows AMD64 and 64-bit Python")
     version = pin()
     home = Path.home() / ".blood"
     root = home / "toolchains" / f"v{version}"
     home.mkdir(exist_ok=True)
     # Serialize across separate Make invocations and linked worktrees.
     with (home / "azure-iot-sdk-blood.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if WINDOWS:
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield root, version
 
 
 def compiler(root, version):
-    exe = root / "blood"
-    found = run([exe, "--version"], cwd=ROOT, env={**COMPILER_ENV, "BLOOD_OFFLINE": "1"})
+    exe = root / ("bin/blood.exe" if WINDOWS else "blood")
+    env = {**COMPILER_ENV, "BLOOD_OFFLINE": "1"}
+    if WINDOWS:
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    found = run([exe, "--version"], cwd=ROOT, env=env)
     if not found.startswith(f"blood {version} "):
         raise ValueError("compiler version differs from the workspace pin")
     print(f"{found.strip()} at {exe}")
@@ -265,5 +329,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+    except (
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+    ) as exc:
         sys.exit(f"Blood toolchain check failed — {exc}")

@@ -12,7 +12,7 @@ enum { INVOKE_WORKLOAD = -1, INVOKE_TRANSPORT = -2, INVOKE_TIMEOUT = -3, INVOKE_
 typedef void (*InvokeDone)(void *context, int status, unsigned char *data, size_t size);
 
 Invoker *invoker_create(const char *hub, const char *gateway, const char *device,
-                        const char *module, const char *generation, const char *socket);
+                        const char *module, const char *generation, const char *workload);
 void invoker_destroy(Invoker *owner);
 int invoker_start(Invoker *owner, const unsigned char *path, size_t length,
                   const unsigned char *body, size_t size, uint32_t port, uint32_t timeout,

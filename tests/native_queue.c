@@ -47,7 +47,7 @@ int main(void) {
     Header h;
     biot_peek(c, &h);
     unsigned char body[sizeof(sample)], metadata[128];
-    assert(h.kind == INPUT && h.size == sizeof(body) && h.meta <= sizeof(metadata));
+    assert(h.kind == BIOT_INPUT && h.size == sizeof(body) && h.meta <= sizeof(metadata));
     assert(!biot_pop(c, body, sizeof(body), metadata, h.meta));
     assert(!memcmp(sample, body, sizeof(body)));
     // Freeing the admitted input creates room, but must never re-enable ACKs.

@@ -1,6 +1,8 @@
 # Blood development environment
 
-The [workspace](../workspace.blood) pins Blood 0.0.30 on Linux AMD64.
+The [workspace](../workspace.blood) pins Blood 0.0.30 on Linux AMD64 and
+for [local development on Windows AMD64](windows.md). The following commands
+cover Linux.
 Use a host that meets the [compiler requirements](https://github.com/anomalyco/blood/blob/v0.0.30/README.md#L54-L59).
 The compiler runs on a development machine. Match the module's CPU, loader
 and runtime libraries to the gateway. See the [first-run guide](quickstart.md)
@@ -76,8 +78,8 @@ clone a client, reuse a closed client or leave one unconsumed, then builds
 offline and runs the [local scenarios](client.md).
 
 `make check` combines `make repository-check`, `make blood-check` and
-`make sdk-check`. CI splits repository checks from the Linux AMD64
-compiler and SDK job. Project toolchain commands share a per-user lock
+`make sdk-check`. CI runs the repository checks, Linux SDK checks and
+Windows development checks separately. Project toolchain commands share a per-user lock
 across worktrees. Run manual compiler commands one at a time.
 
 ## Updating the pin

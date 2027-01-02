@@ -55,6 +55,7 @@ docs/release.md
 docs/routing.md
 docs/toolchain.md
 docs/trust.md
+docs/windows.md
 examples/filter/main.blood
 examples/filter/package.blood
 examples/invoke/main.blood
@@ -74,6 +75,7 @@ lib/message_tests.blood
 lib/method.blood
 lib/method_tests.blood
 lib/native.blood
+lib/native/clock.h
 lib/native/edge.c
 lib/native/invoke.c
 lib/native/invoke.h
@@ -154,6 +156,10 @@ tools/routing_probe.py
 tools/stage_bundle.py
 tools/verify_bundle.py
 tools/verify_edge.py
+tools/windows.ps1
+tools/windows/azure-sdk.patch
+tools/windows/c-utility.patch
+tools/windows/vcpkg.json
 tools/worktree_setup.py
 workspace.blood
 """.split()

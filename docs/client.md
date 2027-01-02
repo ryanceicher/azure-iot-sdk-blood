@@ -9,6 +9,9 @@ over TLS on TCP port 8883, plus HTTPS for direct method invocation. See the
 
 ## Run the example locally
 
+For native Windows development, see the [PowerShell workflow](windows.md).
+The commands and environment settings below describe Linux.
+
 Follow [trusted setup](../CONTRIBUTING.md#trusted-setup). Build the
 [one-message filter](../examples/filter/main.blood) and run it in a disposable
 environment. Run commands from the repository root.

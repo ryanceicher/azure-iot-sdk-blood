@@ -5,7 +5,14 @@ description: Build the Blood ModuleClient and replay local workload, MQTT, deliv
 
 # Verify the module client
 
-Use a trusted Linux AMD64 checkout. The [prerequisites](../../../CONTRIBUTING.md#trusted-setup)
+On Windows AMD64, use the [Windows prerequisites](../../../docs/windows.md)
+and run `.\tools\windows.ps1 setup` then `.\tools\windows.ps1 verify` in a
+trusted checkout. Use `build` for a rebuild and `check` for the full SDK run.
+For selected cases below use `python.exe` in place of `python3`. The workload
+uses plain HTTP on a temporary IPv4 loopback port with synthetic data only.
+Check the host and workload transport in the printed JSON record.
+
+On Linux AMD64, use a trusted checkout. The [prerequisites](../../../CONTRIBUTING.md#trusted-setup)
 include OpenSSL and the C build tools. From the root, run `make doctor`.
 If needed, run `make setup-blood setup-native` for the pinned downloads.
 A stale or partial native install should be inspected and moved aside

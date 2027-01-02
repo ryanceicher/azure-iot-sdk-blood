@@ -5,6 +5,9 @@ This project targets module identities on [IoT Edge 1.6 LTS](https://learn.micro
 is the protocol reference. The fixture simulates selected exchanges. No
 Edge runtime, route, device or Azure account participates in these checks.
 
+[Windows AMD64 development](windows.md) uses the same Blood package with
+synthetic local peers. The deployment contract below remains Linux AMD64.
+
 ## v0.1.0 support contract
 
 This is the support contract for the [azure_iot 0.1.0](../lib/package.blood)

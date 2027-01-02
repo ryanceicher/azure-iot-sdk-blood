@@ -7,6 +7,11 @@ review makes no certification claim.
 
 ## Which component can see which data
 
+The deployment flows below use Linux. In [Windows development](windows.md),
+plain HTTP on IPv4 loopback replaces the Unix workload socket. Other local
+processes may reach that peer. Use only synthetic identities, trust material
+and signing responses on a trusted machine. Gateway TLS remains enabled.
+
 | Flow | SDK behavior | Operator or application responsibility |
 | --- | --- | --- |
 | Source and native code to module process | Blood checks dependency grants. The adapter checks ABI and C SDK version. The private archive executes inside the process. | Verify source, toolchain, patches and linker inputs. Restrict writes to the prefix. A matching ABI alone cannot establish provenance. A native library can read process memory. |

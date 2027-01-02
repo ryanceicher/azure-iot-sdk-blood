@@ -2,11 +2,10 @@
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
-import tempfile
-from pathlib import Path
 
 import blood_toolchain as tool
 import compatibility
@@ -16,6 +15,10 @@ from verify_edge import SCENARIOS, verify
 
 ROOT = tool.ROOT
 DIST = ROOT / "dist"
+
+
+def app(name):
+    return tool.executable(DIST / name)
 
 
 def workspace(exe, env):
@@ -34,13 +37,13 @@ def workspace(exe, env):
     public = sorted(s["sig"] for s in mapped["sigs"] if s["visibility"] == "pub")
     listing = "\n".join(public) + "\n"
     (DIST / "azure_iot.sig").write_text(listing)
-    guide = (ROOT / "docs/client.md").read_text()
+    guide = (ROOT / "docs/client.md").read_text(encoding="utf-8")
     require(
         public and "```text\n" + listing + "```" in guide,
         "review dist/azure_iot.sig and update docs/client.md",
     )
     for name in ("filter", "exercise", "methods", "invoke", "worker"):
-        blood("build", name + ".main", "--release", "--frozen", "-o", DIST / name)
+        blood("build", name + ".main", "--release", "--frozen", "-o", app(name))
     require(lock.read_bytes() == original, "workspace lockfile changed")
 
 
@@ -155,13 +158,13 @@ def downstream(exe, work, env):
     ownership_checks(exe, project, env)
     blood("check", "--frozen")
     blood("lint", "--frozen")
-    blood("build", "--release", "--frozen", "-o", DIST / "consumer")
+    blood("build", "--release", "--frozen", "-o", app("consumer"))
     require(lock.read_bytes() == original, "consumer lockfile changed")
     # Verify the full invocation example with only the fetched interface
     # and the same offline lock, outside the SDK's own workspace.
     source = (ROOT / "examples/invoke/main.blood").read_text()
     (project / "main.blood").write_text(source.replace("namespace invoke", "namespace filter", 1))
-    blood("build", "--release", "--frozen", "-o", DIST / "consumer-invoke")
+    blood("build", "--release", "--frozen", "-o", app("consumer-invoke"))
     require(lock.read_bytes() == original, "invocation consumer lockfile changed")
     print("Separate Git consumer verified grants and ownership, then built both examples offline")
 
@@ -172,21 +175,25 @@ def main():
     args = parser.parse_args()
     native.verify()
     native.check_queue()
-    with tool.locked_toolchain() as (root, version), tempfile.TemporaryDirectory() as temp:
+    with tool.locked_toolchain() as (root, version), tool.build_directory() as temp:
         tool.verify_release(root, version)
         exe, cc = tool.compiler(root, version)
         env = {
             **tool.build_env(temp, cc),
-            "BLOOD_PKG_CACHE": str(Path(temp) / "packages"),
-            "LIBRARY_PATH": str(native.PREFIX / "lib"),
+            "BLOOD_PKG_CACHE": str(temp / "packages"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "file",
             "GIT_TERMINAL_PROMPT": "0",
         }
+        lib = str(native.PREFIX / "lib")
+        if tool.WINDOWS:
+            env["LIB"] = lib + os.pathsep + env["LIB"]
+        else:
+            env["LIBRARY_PATH"] = lib
         workspace(exe, env)
         if args.build_only:
             return
-        downstream(exe, Path(temp), env)
+        downstream(exe, temp, env)
         subprocess.run(
             [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_diagnostics.py"],
             cwd=ROOT,
@@ -195,14 +202,14 @@ def main():
         )
         results = verify(
             {
-                "filter": DIST / "consumer",
-                "exercise": DIST / "exercise",
-                "methods": DIST / "methods",
-                "worker": DIST / "worker",
+                "filter": app("consumer"),
+                "exercise": app("exercise"),
+                "methods": app("methods"),
+                "worker": app("worker"),
             },
             SCENARIOS,
         )
-        count = compatibility.validate(compatibility.DOCUMENT.read_text(), results)
+        count = compatibility.validate(compatibility.DOCUMENT.read_text(encoding="utf-8"), results)
         print(f"Validated {count} compatibility scenarios against this run")
         subprocess.run(
             [sys.executable, "-E", "-s", "-B", "-W", "error", ROOT / "tools/check_stalls.py"],

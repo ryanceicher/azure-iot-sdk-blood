@@ -9,6 +9,10 @@ use [private reporting](SECURITY.md#report-privately). Follow our
 
 ## Trusted setup
 
+For native SDK development on Windows AMD64, follow the
+[PowerShell setup and verification steps](docs/windows.md). The repository
+hooks, release tooling and full `make check` workflow below run on Linux.
+
 Use Linux AMD64, Git 2.42 or newer, GNU Make and CPython 3.11–3.14 with venv
 and pip. Install Clang with matching LLD, a C and C++ build toolchain, GNU
 binutils, CMake, OpenSSL, libcurl and UUID development headers. The offline

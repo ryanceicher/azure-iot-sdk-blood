@@ -2,6 +2,7 @@
 // ignore the response timeout. Drive trust, signing and invocation through
 // the same nonblocking libcurl multi loop instead.
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "invoke.h"
 #include <curl/curl.h>
 #include <openssl/err.h>
@@ -36,26 +37,33 @@ typedef struct Call {
 struct Invoker {
     CURLM *multi;
     Call *calls;
-    char gateway[254], socket[108], signer[384], scope[544], actor[288];
+    char gateway[254], trust[80], signer[384], scope[544], actor[288];
+#ifndef _WIN32
+    char socket[108];
+#endif
 };
 
 static uint64_t milliseconds(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now))
-        return 0;
-    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+    return now_ns() / 1000000;
 }
 
 // Snapshot only the validated module identity, never a connection string.
 Invoker *invoker_create(const char *hub, const char *gateway, const char *device,
-                        const char *module, const char *generation, const char *socket) {
+                        const char *module, const char *generation, const char *workload) {
     Invoker *owner = calloc(1, sizeof(*owner));
     if (!owner)
         return NULL;
     snprintf(owner->gateway, sizeof(owner->gateway), "%s", gateway);
-    snprintf(owner->socket, sizeof(owner->socket), "%s", socket);
+#ifdef _WIN32
+    // Windows development accepts only http://127.0.0.1:<port>.
+    const char *origin = workload;
+#else
+    const char *origin = "http://localhost";
+    snprintf(owner->socket, sizeof(owner->socket), "%s", workload + strlen("unix://"));
+#endif
+    snprintf(owner->trust, sizeof(owner->trust), "%s/trust-bundle?api-version=2018-06-28", origin);
     snprintf(owner->signer, sizeof(owner->signer),
-             "http://localhost/modules/%s/genid/%s/sign?api-version=2018-06-28", module, generation);
+             "%s/modules/%s/genid/%s/sign?api-version=2018-06-28", origin, module, generation);
     snprintf(owner->scope, sizeof(owner->scope), "%s/devices/%s/modules/%s", hub, device, module);
     snprintf(owner->actor, sizeof(owner->actor), "x-ms-edge-moduleId: %s/%s", device, module);
     return owner;
@@ -168,6 +176,15 @@ static int has_certificate(const char *bundle) {
     return 1;
 }
 
+static char *copy_text(const void *data, size_t size) {
+    char *copy = malloc(size + 1);
+    if (copy) {
+        memcpy(copy, data, size);
+        copy[size] = 0;
+    }
+    return copy;
+}
+
 static char *workload_field(Call *call, const char *field) {
     if (!call->used || memchr(call->buffer, 0, call->used) ||
         !single_object((const char *)call->buffer))
@@ -177,7 +194,7 @@ static char *workload_field(Call *call, const char *field) {
     const char *text = json_object_get_string(obj, field);
     char *copy = NULL;
     if (text && *text && strlen(text) == json_object_get_string_len(obj, field))
-        copy = strdup(text);
+        copy = copy_text(text, strlen(text));
     json_value_free(doc);
     return copy;
 }
@@ -252,10 +269,12 @@ static int begin(Call *call, Stage stage) {
             curl_easy_setopt(easy, CURLOPT_POSTFIELDS, call->request))
             return INVOKE_TRANSPORT;
     } else {
-        const char *url = stage == SIGN ? call->owner->signer :
-                          "http://localhost/trust-bundle?api-version=2018-06-28";
-        if (curl_easy_setopt(easy, CURLOPT_UNIX_SOCKET_PATH, call->owner->socket) ||
-            curl_easy_setopt(easy, CURLOPT_URL, url) || (stage == SIGN && !sign_request(call)))
+        const char *url = stage == SIGN ? call->owner->signer : call->owner->trust;
+#ifndef _WIN32
+        if (curl_easy_setopt(easy, CURLOPT_UNIX_SOCKET_PATH, call->owner->socket))
+            return INVOKE_WORKLOAD;
+#endif
+        if (curl_easy_setopt(easy, CURLOPT_URL, url) || (stage == SIGN && !sign_request(call)))
             return INVOKE_WORKLOAD;
     }
     free(call->buffer);
@@ -297,7 +316,7 @@ int invoker_start(Invoker *owner, const unsigned char *path, size_t length,
                      "https://%s:%u/twins/%.*s/methods?api-version=2020-09-30",
                      owner->gateway, port, (int)length, (const char *)path);
     if (n <= 0 || (size_t)n >= sizeof(call->url) ||
-        !(call->request = strndup((const char *)body, size)) || begin(call, TRUST)) {
+        !(call->request = copy_text(body, size)) || begin(call, TRUST)) {
         dispose(call);
         return 1;
     }
