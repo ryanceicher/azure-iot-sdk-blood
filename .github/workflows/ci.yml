@@ -72,3 +72,26 @@ jobs:
       - name: Repeat mixed traffic under ASan, UBSan and leak detection
         timeout-minutes: 3
         run: python3 -E -s -B -W error tools/check_lifetime.py
+
+  windows:
+    name: Blood Windows AMD64 development
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare vcpkg at the manifest baseline and build pinned dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP vcpkg
+          $pin = (Get-Content tools/windows/vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git init -q $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT fetch -q --no-tags --depth=1 https://github.com/microsoft/vcpkg.git $pin
+          git -C $env:VCPKG_ROOT checkout -q --detach $pin
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          .\tools\windows.ps1 setup
+      - name: Check the Windows compiler, SDK and offline consumer with local peers
+        shell: pwsh
+        run: .\tools\windows.ps1 check

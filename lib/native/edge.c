@@ -4,6 +4,7 @@
 #define USE_EDGE_MODULES
 #define USE_PROV_MODULE
 #define NO_LOGGING
+#include "clock.h"
 #include "invoke.h"
 #include <azureiot/iothub.h>
 #include <azureiot/iothub_client_options.h>
@@ -16,9 +17,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
-enum { INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW, METHOD, INVOCATION };
+enum { BIOT_INPUT = 1, CONNECTED, DISCONNECTED, DELIVERY, FULL, PATCH, REPORTED, OVERFLOW, METHOD, INVOCATION };
 enum {
     MAX_METHOD = 128 * 1024, MAX_MESSAGE = 256 * 1024, MAX_TWIN = 128 * 1024,
     MAX_META = 16384, MAX_PROPERTIES = 64
@@ -143,7 +143,7 @@ static IOTHUBMESSAGE_DISPOSITION_RESULT input(IOTHUB_MESSAGE_HANDLE message, voi
         meta += length + 1;
     }
 
-    Event *event = incoming(c, INPUT, size, meta);
+    Event *event = incoming(c, BIOT_INPUT, size, meta);
     if (!event)
         goto fail;
     if (size)
@@ -159,13 +159,6 @@ static IOTHUBMESSAGE_DISPOSITION_RESULT input(IOTHUB_MESSAGE_HANDLE message, voi
 fail:
     c->overflow = true;
     return IOTHUBMESSAGE_ABANDONED;
-}
-
-static uint64_t now_ns(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now))
-        return 0;
-    return (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
 }
 
 static Method **find_method(Client *c, uint64_t token) {
@@ -393,6 +386,15 @@ void biot_close(Client *c) {
     atomic_flag_clear(&active);
 }
 
+static bool absent(const char *name) {
+#ifdef _WIN32
+    size_t length;
+    return !getenv_s(&length, NULL, 0, name) && !length;
+#else
+    return !getenv(name);
+#endif
+}
+
 // The LL constructor reads libc's environment directly. Ensure it sees exactly
 // what Blood validated, even when the caller supplies a custom Env layer.
 static bool same_environment(const unsigned char *data, size_t size, const char **fields) {
@@ -400,13 +402,21 @@ static bool same_environment(const unsigned char *data, size_t size, const char 
                            "IOTEDGE_DEVICEID",           "IOTEDGE_MODULEID",
                            "IOTEDGE_MODULEGENERATIONID", "IOTEDGE_AUTHSCHEME",
                            "IOTEDGE_WORKLOADURI"};
-    if (getenv("EdgeHubConnectionString") || getenv("IotHubConnectionString"))
+    if (!absent("EdgeHubConnectionString") || !absent("IotHubConnectionString"))
         return false;
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+#ifdef _WIN32
+        // The longest validated field is a 253-byte host name.
+        char value[254];
+        size_t n;
+        if (getenv_s(&n, value, sizeof(value), names[i]) || !n)
+            return false;
+#else
         const char *value = getenv(names[i]);
         if (!value)
             return false;
         size_t n = strlen(value) + 1;
+#endif
         if (n > size || memcmp(value, data, n))
             return false;
         fields[i] = (const char *)data;
@@ -433,9 +443,8 @@ Client *biot_open(const Settings *options, const unsigned char *env, size_t leng
         return NULL;
     }
     c->options = *options;
-    // Snapshot the same validated names as MQTT, stripping only the unix:// scheme.
-    c->invoker = invoker_create(fields[0], fields[1], fields[2], fields[3], fields[4],
-                                fields[6] + strlen("unix://"));
+    // Use the same validated workload endpoint as the MQTT constructor.
+    c->invoker = invoker_create(fields[0], fields[1], fields[2], fields[3], fields[4], fields[6]);
     if (!c->invoker) {
         biot_close(c);
         return NULL;

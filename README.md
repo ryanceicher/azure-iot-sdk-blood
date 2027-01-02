@@ -1,6 +1,6 @@
 # Azure IoT SDK for Blood
 
-[Build your first module](docs/quickstart.md) · [v0.1.0 release notes](CHANGELOG.md)
+[Build your first module](docs/quickstart.md) · [Develop on Windows AMD64](docs/windows.md) · [v0.1.0 release notes](CHANGELOG.md)
 
 Build an Azure IoT Edge module in Blood. This independent community project
 is unaffiliated with Microsoft. The [v0.1.0 support contract](docs/compatibility.md#v010-support-contract)
@@ -16,7 +16,16 @@ Applications need no C source.
 
 ## Try the local module
 
-From a trusted checkout or unpacked source archive with the
+On **Windows AMD64**, follow the [Windows setup guide](docs/windows.md).
+From a trusted checkout in PowerShell, run the following commands to build
+native executables and test them against local peers.
+
+```powershell
+.\tools\windows.ps1 setup
+.\tools\windows.ps1 verify
+```
+
+On **Linux AMD64**, from a trusted checkout or unpacked source archive with the
 [build prerequisites](CONTRIBUTING.md#trusted-setup), run these commands in
 order. Setup uses Git to fetch the native sources. You can leave the SDK
 archive as extracted.

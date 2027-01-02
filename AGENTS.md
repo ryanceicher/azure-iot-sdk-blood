@@ -25,7 +25,9 @@ Read the official Blood 0.0.30 skill before writing Blood. Look for a matching
 `blood guide list` and `blood --version`. Confirm the pin first. Consult focused
 guides, `blood pkg search` and `blood map --sig` before adding helpers. Compile
 examples and run compiler commands serially because the store is shared.
-The initial development target is Linux AMD64.
+Linux AMD64 is the deployment target. For local Windows AMD64 development,
+see the [PowerShell workflow](docs/windows.md). The packaged Windows skill
+is under `share/blood/skill`.
 
 ## Guardrails
 
@@ -38,6 +40,7 @@ The initial development target is Linux AMD64.
 | Edge lab interruption and routing evidence | [Lab lifecycle](tools/check_acceptance.py) and [routing controls](tests/test_routing.py) |
 | Current PR description, reviewed head and linked issue | [PR evidence workflow](.github/workflows/pr-evidence.yml) and [event tests](tests/test_pr_workflow.py) |
 | Compiler, resources, skill and release smoke test | [Toolchain checks](tools/blood_toolchain.py) and `make blood-check` |
+| Native Windows development, loopback-only peers and warnings as errors | [PowerShell checks](tools/windows.ps1), [native setup](tools/native.py) and [Windows CI](.github/workflows/ci.yml) |
 | Module API, Git consumer and local delivery evidence | [SDK check](tools/check_sdk.py), [compatibility inventory](docs/compatibility.md) and [verification skill](.agents/skills/verify-azure-iot-sdk-blood/SKILL.md) |
 | Worker results during polling and close | [Shared result handling](examples/worker/main.blood) and [batched shutdown checks](tools/verify_edge.py) |
 | Automatic setup on fresh topic worktrees | [T3 configuration](t3.json), [base revision check](tools/worktree_setup.py) and [worktree tests](tests/test_worktrees.py) |

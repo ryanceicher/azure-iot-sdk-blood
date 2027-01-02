@@ -89,6 +89,36 @@ class InventoryTests(unittest.TestCase):
                 native.setup()
             native.setup()
 
+    def test_windows_prefix_binds_dependency_baseline_and_logging_patches(self):
+        manifest = self.root / "vcpkg.json"
+        manifest.write_bytes(native.MANIFEST.read_bytes())
+        logging_patch = self.root / "azure-sdk.patch"
+        logging_patch.write_bytes(native.WINDOWS_PATCHES["."].read_bytes())
+        with (
+            patch.object(native, "WINDOWS", True),
+            patch.object(native, "MANIFEST", manifest),
+            patch.dict(native.WINDOWS_PATCHES, {".": logging_patch}),
+            patch.object(native, "SDK", self.root / "sdk"),
+            patch.object(native, "DEPS", self.root / "dependencies"),
+            patch.object(native, "notices"),
+        ):
+            for archive in native.archives():
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.touch()
+            (native.SDK / "revision").write_text(native.STAMP)
+            (native.SDK / "inputs.sha256").write_text(native.inputs_digest() + "\n")
+            native.verify()
+            manifest.write_text('{"builtin-baseline":"different"}')
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                native.verify()
+            manifest.write_bytes((native.ROOT / "tools/windows/vcpkg.json").read_bytes())
+            (native.DEPS / "lib/libcurl.lib").unlink()
+            with self.assertRaisesRegex(ValueError, "missing .*libcurl.lib"):
+                native.verify()
+            logging_patch.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                native.verify()
+
     def test_duplicate_archive_names_require_both_contents(self):
         def member(name, data):
             path = self.root / data / name

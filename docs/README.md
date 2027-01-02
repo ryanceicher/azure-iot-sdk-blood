@@ -6,6 +6,7 @@ module on IoT Edge 1.6 with Blood 0.0.30. Local tests use disposable peers.
 A [separate Edge Hub 1.6.8 VM exercise](../README.md#try-the-local-module)
 observed inbound and outbound methods. Cloud ingestion remains unverified.
 
+- [Develop and test locally on Windows AMD64](windows.md)
 - [Run the filter and use the client](client.md)
 - [Install the package and matching native adapter](install.md)
 - [Compare the C# reference and local evidence](compatibility.md)

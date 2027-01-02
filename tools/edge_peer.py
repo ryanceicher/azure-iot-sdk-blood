@@ -4,6 +4,7 @@ import base64
 import contextlib
 import http.server
 import json
+import os
 import socket
 import socketserver
 import ssl
@@ -16,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
 HOST = "127.0.0.1"
+WINDOWS = os.name == "nt"
 HUB = "fixture.azure-devices.invalid"
 IDENTITY = "device/filter"
 PREFIX = "devices/device/modules/filter/"
@@ -69,7 +71,7 @@ class Workload(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-class UnixServer(socketserver.UnixStreamServer):
+class WorkloadServer(socketserver.TCPServer if WINDOWS else socketserver.UnixStreamServer):
     def get_request(self):
         conn, addr = super().get_request()
         conn.settimeout(3)
@@ -114,10 +116,11 @@ def certificate(folder, host):
 
 
 class Lab:
-    def __init__(self, folder, listener, workload):
+    def __init__(self, folder, listener, workload, deadline):
         self.folder = folder
         self.listener = listener
         self.workload = workload
+        self.deadline = deadline
         self.tls, self.workload.certificate = certificate(folder, HOST)
         self.sessions = []
         self.https = None
@@ -128,9 +131,15 @@ class Lab:
             "IOTEDGE_MODULEID": "filter",
             "IOTEDGE_MODULEGENERATIONID": "1",
             "IOTEDGE_AUTHSCHEME": "sasToken",
-            "IOTEDGE_WORKLOADURI": "unix://" + workload.server_address,
+            "IOTEDGE_WORKLOADURI": (
+                f"http://{HOST}:{workload.server_address[1]}"
+                if WINDOWS
+                else "unix://" + workload.server_address
+            ),
             "IOTEDGE_APIVERSION": "2020-07-07",
         }
+        if WINDOWS:
+            self.env["SystemRoot"] = os.environ["SystemRoot"]
 
     @contextlib.contextmanager
     def run(self, binary, *args, env=None):
@@ -143,19 +152,37 @@ class Lab:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        # Windows has no SIGALRM. Bound every child by the remaining case
+        # budget, including any time spent waiting for a worker's stderr.
+        timer = None
+        if self.deadline is not None:
+            timer = threading.Timer(self.deadline - time.monotonic(), child.kill)
+            timer.start()
         try:
             yield child
         finally:
+            if timer:
+                timer.cancel()
+                timer.join()
             if child.poll() is None:
                 child.kill()
             child.communicate(timeout=5)
 
+    def _timeout(self, seconds):
+        if self.deadline is None:
+            return seconds
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("scenario exceeded its wall-clock deadline")
+        return min(seconds, remaining)
+
     @contextlib.contextmanager
     def accept(self, timeout=8):
-        self.listener.settimeout(timeout)
+        # Killing a stalled child cannot wake a listener waiting for it to connect.
+        self.listener.settimeout(self._timeout(timeout))
         conn, _ = self.listener.accept()
         with conn:
-            conn.settimeout(6)
+            conn.settimeout(self._timeout(6))
             with self.tls.wrap_socket(conn, server_side=True) as sock:
                 peer = Peer(sock)
                 peer.connect(self.workload.signatures, self.workload.digest)
@@ -164,20 +191,22 @@ class Lab:
 
 
 @contextlib.contextmanager
-def laboratory(*, socket_dir=None):
+def laboratory(*, socket_dir=None, deadline=None):
     # The LL backend fixes the MQTT port. Bind before launching any child.
     with (
-        tempfile.TemporaryDirectory(prefix="blood-edge-", dir="/tmp") as temp,
+        tempfile.TemporaryDirectory(prefix="blood-edge-", dir=None if WINDOWS else "/tmp") as temp,
         socket.socket() as s,
     ):
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        option = socket.SO_EXCLUSIVEADDRUSE if WINDOWS else socket.SO_REUSEADDR
+        s.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             s.bind((HOST, 8883))
         except OSError as exc:
             raise RuntimeError("verification needs a free 127.0.0.1:8883") from exc
         s.listen()
         folder = Path(temp)
-        with UnixServer(str((socket_dir or folder) / "edge.sock"), Workload) as server:
+        address = (HOST, 0) if WINDOWS else str((socket_dir or folder) / "edge.sock")
+        with WorkloadServer(address, Workload) as server:
             server.failed = False
             server.trust_requests = 0
             server.digest = DIGEST
@@ -187,7 +216,7 @@ def laboratory(*, socket_dir=None):
             server.fail_first_signs = 0
             server.trust_status = server.sign_status = 200
             server.signatures = set()
-            lab = Lab(folder, s, server)
+            lab = Lab(folder, s, server, deadline)
             thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
             thread.start()
             try:
@@ -196,6 +225,8 @@ def laboratory(*, socket_dir=None):
                 server.shutdown()
                 thread.join(timeout=4)
             require(not thread.is_alive() and not server.failed, "workload fixture failed")
+            if deadline is not None:
+                require(time.monotonic() < deadline, "scenario exceeded its wall-clock deadline")
 
 
 def take(data):

@@ -32,7 +32,7 @@ test "path segments cannot inject workload paths or MQTT wildcards" {
     for invalid in ["", ".", "..", "a?b", "a/b", "a%2Fb", "+", "#", "a\x00b", "✉"] {
         assert !safe_segment(invalid, "-._~")
     }
-    assert valid_env("IOTEDGE_WORKLOADURI", "unix:///tmp/edge.sock")
+    assert valid_env("IOTEDGE_WORKLOADURI", "unix:///tmp/edge.sock") == !std.os.windows()
     assert !valid_env("IOTEDGE_WORKLOADURI", "unix:///")
     assert !valid_env("IOTEDGE_WORKLOADURI", "unix:///run/sock?x")
     for suffix in ["\x00", "\r", "\n", "\t", "\x7f"] {
@@ -40,10 +40,25 @@ test "path segments cannot inject workload paths or MQTT wildcards" {
     }
     assert !valid_env("IOTEDGE_WORKLOADURI", "http://localhost")
     assert !valid_env("IOTEDGE_AUTHSCHEME", "X509")
-    assert valid_env("IOTEDGE_GATEWAYHOSTNAME", "edge_gateway")
+    assert valid_env("IOTEDGE_GATEWAYHOSTNAME", "edge_gateway") == !std.os.windows()
     assert valid_env("IOTEDGE_IOTHUBHOSTNAME", "hub.example.invalid")
     for invalid in ["-edge", ".edge", "hub..invalid", "edge.", "hub-.invalid", "edge:8883"] {
         assert !valid_env("IOTEDGE_GATEWAYHOSTNAME", invalid)
+    }
+}
+
+test "only Windows development accepts a loopback HTTP workload and requires a local gateway" {
+    assert valid_env("IOTEDGE_GATEWAYHOSTNAME", "127.0.0.1")
+    assert valid_env("IOTEDGE_GATEWAYHOSTNAME", "gateway.example.invalid") == !std.os.windows()
+    for port in ["1", "50001", "65535"] {
+        assert valid_env("IOTEDGE_WORKLOADURI", "http://127.0.0.1:$port") == std.os.windows()
+    }
+    for invalid in ["http://localhost:50001", "http://127.0.0.2:50001", "http://0.0.0.0:50001",
+                    "http://gateway.example.invalid:50001", "http://127.0.0.1@other:50001"] {
+        assert !local_workload(invalid)
+    }
+    for port in ["", "0", "65536", "00080", "-1", "+1", "1 ", "80/", "2?x", "1#x", "3\n", "1\x00"] {
+        assert !local_workload("http://127.0.0.1:$port")
     }
 }
 

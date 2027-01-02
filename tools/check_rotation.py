@@ -3,29 +3,28 @@
 import argparse
 import base64
 import json
-import signal
 import ssl
 import subprocess
 import sys
 import time
 
 import blood_toolchain as tool
-from edge_peer import DESIRED, GET, HOST, INPUTS, TWIN_RES, certificate, laboratory, require
+from edge_peer import DESIRED, GET, HOST, INPUTS, TWIN_RES, certificate, require
 from method_peer import gateway
 from verify_edge import (
     METHODS,
     SOURCE,
     call,
-    deadline,
     finish,
     method_session,
     output,
     reply,
     route,
+    timed_laboratory,
     twin_request,
 )
 
-APP = tool.ROOT / "dist/exercise"
+APP = tool.executable(tool.ROOT / "dist/exercise")
 
 
 def session(peer, index):
@@ -84,7 +83,7 @@ def renew(lab, real):
 def rotate_mqtt(lab):
     # First establish that the original endpoint is usable. Replace the
     # endpoint before the next handshake, after that client obtained bundle A.
-    route(lab, tool.ROOT / "dist/filter")
+    route(lab, tool.executable(tool.ROOT / "dist/filter"))
     lab.tls, replacement = certificate(lab.folder, HOST)
 
     def rotate(sock, name, context):
@@ -153,9 +152,8 @@ def check(real, record):
     for name, test in cases.items():
         result = record[name] = {"status": "failed"}
         started = time.monotonic()
-        signal.alarm(3060 if name == "real-renewal" else 35)
         try:
-            with laboratory() as lab:
+            with timed_laboratory(3060 if name == "real-renewal" else 35) as lab:
                 try:
                     result.update(test(lab))
                 finally:
@@ -166,7 +164,6 @@ def check(real, record):
                     )
             result["status"] = "passed"
         finally:
-            signal.alarm(0)
             result["elapsed_s"] = round(time.monotonic() - started, 3)
 
 
@@ -178,7 +175,6 @@ def main():
         help="wait for the pinned transport to expire its own credential",
     )
     args = parser.parse_args()
-    signal.signal(signal.SIGALRM, deadline)
     record = {}
     try:
         check(args.real_renewal, record)

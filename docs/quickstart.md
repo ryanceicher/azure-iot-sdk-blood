@@ -1,5 +1,8 @@
 # First run with azure_iot 0.1.0
 
+For local development in PowerShell, follow the [Windows AMD64 guide](windows.md).
+The steps below cover Linux AMD64.
+
 Once v0.1.0 is published, use the signed source bundle from
 [Releases](https://github.com/ryanceicher/azure-iot-sdk-blood/releases), or
 install a reviewed full commit directly with the

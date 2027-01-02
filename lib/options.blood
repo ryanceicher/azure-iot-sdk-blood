@@ -93,10 +93,21 @@ priv fn host_name(value: str, hub: bool) -> bool {
     true
 }
 
+// The Windows development peer binds a fresh IPv4 loopback port. Accept
+// exactly its canonical spelling so the C SDK and curl see the same endpoint.
+priv fn local_workload(value: str) -> bool {
+    let prefix = "http://127.0.0.1:"
+    if !value.starts_with(prefix) || value.len() > prefix.len() + 5 { return false }
+    let digits = value[prefix.len()..]
+    let port = std.num.parse_u16(digits) ?? 0
+    port != 0 && digits == "$port"
+}
+
 priv fn valid_env(name: str, value: str) -> bool {
     match name {
         "IOTEDGE_AUTHSCHEME" => value == "sasToken",
         "IOTEDGE_WORKLOADURI" => {
+            if std.os.windows() { return local_workload(value) }
             if !value.starts_with("unix:///") || value.len() <= 8 || value.len() >= 115 ||
                value.ends_with("/") || value.contains("?") || value.contains("#") { return false }
             for i in 0..value.len() {
@@ -105,7 +116,10 @@ priv fn valid_env(name: str, value: str) -> bool {
             true
         },
         "IOTEDGE_IOTHUBHOSTNAME" => host_name(value, true),
-        "IOTEDGE_GATEWAYHOSTNAME" => host_name(value, false),
+        "IOTEDGE_GATEWAYHOSTNAME" => {
+            if std.os.windows() { return value == "127.0.0.1" }
+            host_name(value, false)
+        },
         _ => value.len() <= 128 && safe_segment(value, "-._~"),
     }
 }

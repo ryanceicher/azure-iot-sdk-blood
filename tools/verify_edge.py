@@ -9,6 +9,7 @@ import signal
 import ssl
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -50,7 +51,7 @@ def finish(child, code=0, expected=b"", timeout=6):
 
 
 def configuration(lab, app):
-    for name, value, error in [
+    invalid = [
         ("IOTEDGE_MODULEID", None, "MissingEnvironment"),
         ("IOTEDGE_MODULEID", "a/b", "InvalidEnvironment"),
         ("IOTEDGE_AUTHSCHEME", "unsupported", "InvalidEnvironment"),
@@ -60,7 +61,19 @@ def configuration(lab, app):
         ("IOTEDGE_DEVICEID", "", "InvalidEnvironment"),
         ("EdgeHubConnectionString", "unused", "AmbiguousCredentials"),
         ("IotHubConnectionString", "unused", "AmbiguousCredentials"),
-    ]:
+    ]
+    if tool.WINDOWS:
+        invalid.extend(
+            [
+                ("IOTEDGE_GATEWAYHOSTNAME", "gateway.example.invalid", "InvalidEnvironment"),
+                ("IOTEDGE_WORKLOADURI", "unix:///tmp/edge.sock", "InvalidEnvironment"),
+                ("IOTEDGE_WORKLOADURI", "http://127.0.0.1:0", "InvalidEnvironment"),
+                ("IOTEDGE_WORKLOADURI", "http://127.0.0.1:80@other.invalid", "InvalidEnvironment"),
+            ]
+        )
+    else:
+        invalid.append(("IOTEDGE_WORKLOADURI", "http://127.0.0.1:50001", "InvalidEnvironment"))
+    for name, value, error in invalid:
         env = lab.env.copy()
         if value is None:
             del env[name]
@@ -576,7 +589,10 @@ def worker(lab, app, mode):
             # Input PUBACK alone does not prove the event reached the owner.
             received = b""
             while len(received) < len(lines):
-                require(select.select([child.stderr], [], [], 4)[0], "worker stalled")
+                # WinSock select only accepts sockets. The case watchdog
+                # terminates the child and closes the pipe on a stall.
+                if not tool.WINDOWS:
+                    require(select.select([child.stderr], [], [], 4)[0], "worker stalled")
                 chunk = os.read(child.stderr.fileno(), 4096)
                 require(chunk, "worker stopped early")
                 received += chunk
@@ -1000,6 +1016,22 @@ def deadline(signum, frame):
     raise RuntimeError("scenario exceeded its wall-clock deadline")
 
 
+@contextmanager
+def timed_laboratory(seconds):
+    if tool.WINDOWS:
+        with laboratory(deadline=time.monotonic() + seconds) as lab:
+            yield lab
+        return
+    previous = signal.signal(signal.SIGALRM, deadline)
+    try:
+        signal.alarm(seconds)
+        with laboratory() as lab:
+            yield lab
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def source_identity(root):
     # Git searches parent directories by default. Only consult metadata at
     # the SDK root, including the .git file used by linked worktrees.
@@ -1037,6 +1069,9 @@ def verify_cases(binaries, scenarios, *, directory):
         "azure_c_pin": native.REVISION,
         "edge_reference": "1.6.8",
         "edge_runtime": None,
+        "host": platform.system(),
+        "architecture": platform.machine(),
+        "workload_transport": "loopback HTTP" if tool.WINDOWS else "Unix socket",
         "peer_python": platform.python_version(),
         "peer_openssl": ssl.OPENSSL_VERSION,
         "fixture_sha256": tool.digest(ROOT / "tools/edge_peer.py").hex(),
@@ -1047,67 +1082,61 @@ def verify_cases(binaries, scenarios, *, directory):
         "requested_cases": list(scenarios),
         "results": results,
     }
-    previous = signal.signal(signal.SIGALRM, deadline)
-    try:
-        for name in scenarios:
-            test, program = (SCENARIOS | SLOW)[name]
-            app = binaries[program]
-            timeout = {
-                "restart": 100,
-                "twin-deadlines": 340,
-                "timeout": 155,
-                "method-timeout": 155,
-                "timeout-resumed": 155,
-                "timeout-interrupted": 165,
-            }.get(name, 30)
-            result = results[name] = {
-                "evidence": "simulated",
-                "status": "failed",
-                "deadline_s": timeout,
-            }
-            start = time.monotonic()
-            signal.alarm(timeout)
-            try:
-                result["binary_sha256"] = tool.digest(app).hex()
-                with laboratory() as lab:
-                    try:
-                        test(lab, app)
-                    except Exception as error:
-                        # Peer parsers and child timeouts can include the input or
-                        # command line. Retain only a fixed case and error type.
-                        raise RuntimeError(
-                            f"Local case {name} failed ({type(error).__name__})"
-                        ) from None
-                    finally:
-                        result.update(
-                            trust_requests=lab.workload.trust_requests,
-                            sign_requests=lab.workload.sign_requests,
-                            observed_transport="MQTT/TLS/TCP" if lab.sessions else None,
-                            sessions=lab.sessions,
-                            https=lab.https,
-                        )
-                result["status"] = "passed"
-            finally:
-                signal.alarm(0)
-                result["elapsed_s"] = round(time.monotonic() - start, 3)
-                # Save each completed or failed attempt without credentials, message
-                # bodies, process output, temporary paths or exception text.
-                path.write_text(json.dumps(record, indent=2) + "\n")
-            print(
-                f"Passed {name} ({len(lab.sessions)} MQTT sessions, {result['elapsed_s']}s)",
-                flush=True,
-            )
-    finally:
-        signal.signal(signal.SIGALRM, previous)
+    for name in scenarios:
+        test, program = (SCENARIOS | SLOW)[name]
+        app = binaries[program]
+        timeout = {
+            "restart": 100,
+            "twin-deadlines": 340,
+            "timeout": 155,
+            "method-timeout": 155,
+            "timeout-resumed": 155,
+            "timeout-interrupted": 165,
+        }.get(name, 30)
+        result = results[name] = {
+            "evidence": "simulated",
+            "status": "failed",
+            "deadline_s": timeout,
+        }
+        start = time.monotonic()
+        try:
+            result["binary_sha256"] = tool.digest(app).hex()
+            with timed_laboratory(timeout) as lab:
+                try:
+                    test(lab, app)
+                except Exception as error:
+                    # Peer parsers and child timeouts can include the input or
+                    # command line. Retain only a fixed case and error type.
+                    raise RuntimeError(
+                        f"Local case {name} failed ({type(error).__name__})"
+                    ) from None
+                finally:
+                    result.update(
+                        trust_requests=lab.workload.trust_requests,
+                        sign_requests=lab.workload.sign_requests,
+                        observed_transport="MQTT/TLS/TCP" if lab.sessions else None,
+                        sessions=lab.sessions,
+                        https=lab.https,
+                    )
+            result["status"] = "passed"
+        finally:
+            result["elapsed_s"] = round(time.monotonic() - start, 3)
+            # Save each completed or failed attempt without credentials, message
+            # bodies, process output, temporary paths or exception text.
+            path.write_text(json.dumps(record, indent=2) + "\n")
+        print(
+            f"Passed {name} ({len(lab.sessions)} MQTT sessions, {result['elapsed_s']}s)",
+            flush=True,
+        )
     return results
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", type=Path, default=ROOT / "dist/worker")
-    parser.add_argument("--filter", type=Path, default=ROOT / "dist/filter")
-    parser.add_argument("--methods", type=Path, default=ROOT / "dist/methods")
-    parser.add_argument("--exercise", type=Path, default=ROOT / "dist/exercise")
+    parser.add_argument("--worker", type=Path, default=tool.executable(ROOT / "dist/worker"))
+    parser.add_argument("--filter", type=Path, default=tool.executable(ROOT / "dist/filter"))
+    parser.add_argument("--methods", type=Path, default=tool.executable(ROOT / "dist/methods"))
+    parser.add_argument("--exercise", type=Path, default=tool.executable(ROOT / "dist/exercise"))
     parser.add_argument("--case", action="append", choices=SCENARIOS | SLOW)
     args = parser.parse_args()
     verify(

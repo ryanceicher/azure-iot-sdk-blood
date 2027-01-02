@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tools/blood_toolchain.py"
 spec = importlib.util.spec_from_file_location("blood_toolchain", SCRIPT)
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
+
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    import check_sdk
 
 
 class ToolchainTests(unittest.TestCase):
@@ -78,6 +82,59 @@ class ToolchainTests(unittest.TestCase):
             tool.skill(self.root, dest, sync=True)
         self.assertEqual((dest / ".version").read_text(), "old\n")
 
+    def test_windows_build_keeps_sdk_paths_and_isolates_credentials_and_caches(self):
+        paths = {"SystemRoot": "system", "INCLUDE": "headers", "LIB": "libraries", "LIBPATH": "sdk"}
+        with (
+            patch.object(tool, "WINDOWS", True),
+            patch.dict(
+                os.environ,
+                PATH="bin",
+                USERPROFILE="real-home",
+                BLOOD_TOOLCHAIN="0.0.29",
+                IotHubConnectionString="unused",
+                HTTPS_PROXY="unused",
+                clear=True,
+                **paths,
+            ),
+        ):
+            env = tool.build_env(self.root, self.root / "llvm/clang.exe")
+            self.assertEqual({key: env[key] for key in paths}, paths)
+            for key in ("HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP"):
+                self.assertEqual(env[key], str(self.root))
+            self.assertEqual(env["BLOOD_TOOLCHAIN"], "local")
+            self.assertNotIn("IotHubConnectionString", env)
+            self.assertNotIn("HTTPS_PROXY", env)
+            del os.environ["LIB"]
+            with self.assertRaisesRegex(ValueError, "developer shell"):
+                tool.build_env(self.root, self.root / "llvm/clang.exe")
+
+    def test_windows_consumer_only_accepts_a_short_name_for_the_fixture(self):
+        repo = self.root / "temporary files"
+        repo.mkdir()
+        alias = self.root / "TEMPOR~1"
+        alias.symlink_to(repo, target_is_directory=True)
+
+        def short_name(path, buffer, size):
+            self.assertEqual(path, str(repo))
+            buffer.value = str(alias)
+            return len(buffer.value)
+
+        with (
+            patch.object(check_sdk.tool, "WINDOWS", True),
+            patch("ctypes.windll", create=True) as windows,
+        ):
+            query = windows.kernel32.GetShortPathNameW
+            query.side_effect = short_name
+            self.assertEqual(check_sdk.local_git_url(repo), alias.as_uri())
+            alias.unlink()
+            alias.mkdir()
+            with self.assertRaisesRegex(ValueError, "TMP and TEMP"):
+                check_sdk.local_git_url(repo)
+            query.side_effect = None
+            query.return_value = 0
+            with self.assertRaisesRegex(ValueError, "TMP and TEMP"):
+                check_sdk.local_git_url(repo)
+
     def test_skill_sync_refuses_redirected_directory(self):
         (self.root / "external").mkdir()
         (self.root / ".agents").symlink_to(self.root / "external", target_is_directory=True)
@@ -117,6 +174,10 @@ class ToolchainTests(unittest.TestCase):
             "target": "x86_64-unknown-linux-gnu",
         }
         tool.verify_results(check, lint, tests)
+        with patch.object(tool, "TARGET", "x86_64-pc-windows-msvc"):
+            with self.assertRaises(ValueError):
+                tool.verify_results(check, lint, tests)
+            tool.verify_results(check, lint, {**tests, "target": tool.TARGET})
         for obj, field, bad in (
             (tests, "picked", 0),
             (tests, "executed", False),

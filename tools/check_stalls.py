@@ -10,11 +10,12 @@ import threading
 import time
 
 import blood_toolchain as tool
-from edge_peer import Workload, laboratory, require
+from edge_peer import Workload, require
 from method_peer import gateway
-from verify_edge import SOURCE, deadline, output, route
+from verify_edge import SOURCE, output, route, timed_laboratory
 
-APP = tool.ROOT / "dist/exercise"
+APP = tool.executable(tool.ROOT / "dist/exercise")
+FILTER = tool.executable(tool.ROOT / "dist/filter")
 
 
 class Delayed(Workload):
@@ -34,7 +35,12 @@ class Delayed(Workload):
                 # Do not send a byte. Observe the client's own timeout or the
                 # supervisor terminating the process, with an outer safety cap.
                 self.connection.settimeout(70)
-                require(not self.connection.recv(1), "unexpected request data")
+                try:
+                    require(not self.connection.recv(1), "unexpected request data")
+                except ConnectionResetError:
+                    # TerminateProcess can reset a Windows loopback connection.
+                    if not tool.WINDOWS:
+                        raise
                 peer.closed.set()
                 return
             time.sleep(1.4)
@@ -66,15 +72,16 @@ def recover(lab, mode, result):
             # Only our disposable test child. No owner-thread close is possible
             # while it is inside the synchronous C SDK.
             child.terminate()
-            require(child.wait(timeout=2) == -signal.SIGTERM, "failed to contain stalled owner")
+            stopped = 1 if tool.WINDOWS else -signal.SIGTERM
+            require(child.wait(timeout=2) == stopped, "failed to contain stalled owner")
             result["stop_ms"] = round(1000 * (time.monotonic() - started), 2)
             require(stall.closed.wait(2), "blocked socket remained open")
-            route(lab, tool.ROOT / "dist/filter")
+            route(lab, FILTER)
         elif mode == "trust-timeout":
             result.update(timing(child, 72))
             require(59000 <= result["open_ms"] < 70000, "unexpected trust timeout")
             require(stall.closed.wait(2) and not stall.sign_requests, "unexpected MQTT startup")
-            route(lab, tool.ROOT / "dist/filter")
+            route(lab, FILTER)
         else:
             with lab.accept(timeout=74 if stall.hold else 10) as peer:
                 peer.ready()
@@ -109,7 +116,7 @@ def recover(lab, mode, result):
 
 
 def measure(mode, result):
-    with laboratory() as lab:
+    with timed_laboratory(82 if mode.endswith("-timeout") else 20) as lab:
         peer = lab.workload
         peer.RequestHandlerClass = Delayed
         peer.target = "certificate" if "trust" in mode else "digest"
@@ -150,7 +157,6 @@ def main():
         "--timeouts", action="store_true", help="also wait through both real native timeouts"
     )
     args = parser.parse_args()
-    signal.signal(signal.SIGALRM, deadline)
     cases = ["trust", "sign", "invoke", "stop-trust", "stop-sign"]
     if args.timeouts:
         cases += ["trust-timeout", "sign-timeout"]
@@ -158,12 +164,8 @@ def main():
     try:
         for mode in cases:
             result = evidence[mode] = {"status": "failed"}
-            signal.alarm(82 if mode.endswith("-timeout") else 20)
-            try:
-                measure(mode, result)
-                result["status"] = "passed"
-            finally:
-                signal.alarm(0)
+            measure(mode, result)
+            result["status"] = "passed"
     except (OSError, EOFError, ValueError, RuntimeError, subprocess.SubprocessError):
         return 1
     finally:

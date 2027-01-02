@@ -4,6 +4,11 @@
 build/
 /dist/
 *.a
+*.dll
+*.exe
+*.lib
+*.obj
+*.pdb
 *.o
 *.so
 *.so.*

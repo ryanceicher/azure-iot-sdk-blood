@@ -1,6 +1,7 @@
 """Check actual example errors, local CI output and verifier records for synthetic markers."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
 
+import blood_toolchain as tool
 import method_peer
 import verify_edge as verifier
 from edge_peer import DIGEST, require
@@ -97,7 +99,9 @@ CASES = {
 
 
 def probe(directory):
-    binaries = {name: ROOT / "dist" / name for name in ("exercise", "filter", "invoke")}
+    binaries = {
+        name: tool.executable(ROOT / "dist" / name) for name in ("exercise", "filter", "invoke")
+    }
     with patch.dict(verifier.SCENARIOS, {**CASES, "negative": (fail_probe, "filter")}):
         verifier.verify_cases(binaries, CASES, directory=directory)
         try:
@@ -127,7 +131,7 @@ def main():
             "unexpected material in diagnostic output",
         )
         require(
-            result.stderr == b"Local case negative failed (ValueError)\n",
+            result.stderr.decode() == "Local case negative failed (ValueError)" + os.linesep,
             "unexpected CI error text",
         )
         require(len(reports) == 2, "missing diagnostic report")
